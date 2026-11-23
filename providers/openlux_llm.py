@@ -1,15 +1,26 @@
-"""OpenLux OpenAI 兼容流式对话；默认关闭思考。"""
+"""OpenLux OpenAI 兼容流式对话；支持文本或 PCM 音频输入。默认关闭思考。"""
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import re
+import wave
 from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 
 _THINK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+
+# 音频轮约定：第一行转写，空一行，其后是对用户说的话（只后半段进 TTS）。
+AUDIO_TURN_PROMPT = (
+    "请按下面格式回复，不要多余前后缀：\n"
+    "第一行：用户原话转写（英文单词保持英文）\n"
+    "空一行\n"
+    "从第三行起：对用户的口语短句回复（简体中文）"
+)
 
 
 class OpenluxLlm:
@@ -20,11 +31,13 @@ class OpenluxLlm:
         api_key: str,
         model: str,
         enable_thinking: bool = False,
+        timeout: float = 120.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.enable_thinking = enable_thinking
+        self.timeout = timeout
 
     async def stream(
         self,
@@ -32,8 +45,10 @@ class OpenluxLlm:
         user_text: str,
         *,
         system_prompt: str = "",
+        user_audio: bytes | None = None,
+        audio_sample_rate: int = 16000,
     ) -> AsyncIterator[str]:
-        messages: list[dict[str, str]] = []
+        messages: list[dict[str, Any]] = []
         if system_prompt.strip():
             messages.append({"role": "system", "content": system_prompt})
         messages.extend(
@@ -43,7 +58,26 @@ class OpenluxLlm:
             }
             for item in history
         )
-        messages.append({"role": "user", "content": user_text})
+        if user_audio is not None:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": AUDIO_TURN_PROMPT},
+                        {
+                            "type": "input_audio",
+                            "input_audio": {
+                                "data": base64.b64encode(
+                                    pcm16le_to_wav(user_audio, audio_sample_rate)
+                                ).decode("ascii"),
+                                "format": "wav",
+                            },
+                        },
+                    ],
+                }
+            )
+        else:
+            messages.append({"role": "user", "content": user_text})
         body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -70,7 +104,7 @@ class OpenluxLlm:
         }
         buffer = ""
         # trust_env=False：避开系统代理导致的 SSL EOF
-        async with httpx.AsyncClient(timeout=60.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
             async with client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
@@ -80,7 +114,8 @@ class OpenluxLlm:
                 if response.status_code >= 400:
                     detail = await response.aread()
                     raise RuntimeError(
-                        f"LLM 失败 HTTP {response.status_code}: {detail.decode('utf-8', 'ignore')}"
+                        f"LLM 失败 HTTP {response.status_code}: "
+                        f"{detail.decode('utf-8', 'ignore')}"
                     )
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
@@ -103,6 +138,17 @@ class OpenluxLlm:
         leftover = _THINK_RE.sub("", buffer).strip()
         if leftover:
             yield leftover
+
+
+def pcm16le_to_wav(pcm: bytes, sample_rate: int = 16000) -> bytes:
+    """16bit 单声道 PCM → WAV 字节，供 input_audio 使用。"""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(pcm)
+    return buf.getvalue()
 
 
 def _supports_thinking_knobs(model: str) -> bool:

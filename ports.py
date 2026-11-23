@@ -35,8 +35,14 @@ class Llm(Protocol):
         user_text: str,
         *,
         system_prompt: str = "",
+        user_audio: bytes | None = None,
+        audio_sample_rate: int = 16000,
     ) -> AsyncIterator[str]:
-        """按增量吐出回复的字。system_prompt 由 Session 初始化时带入。"""
+        """按增量吐出回复的字。system_prompt 由 Session 初始化时带入。
+
+        user_audio 为 16bit 单声道 PCM 时，由实现方打成 wav 交给多模态模型；
+        此时 user_text 可为空。
+        """
 
 
 class Tts(Protocol):

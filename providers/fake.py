@@ -17,13 +17,27 @@ class FakeAsr:
 
 
 class FakeLlm:
-    def __init__(self, text: str = "你好。我在，刚才那句已经听到了。", delay: float = 0) -> None:
+    def __init__(
+        self,
+        text: str = "你好。我在，刚才那句已经听到了。",
+        delay: float = 0,
+        *,
+        audio_text: str | None = None,
+    ) -> None:
         self.text = text
+        # 音频轮默认：首行转写 + 空行 + 回复
+        self.audio_text = (
+            audio_text
+            if audio_text is not None
+            else "今天天气不错。\n\n你好。我在，刚才那句已经听到了。"
+        )
         self.delay = delay
         self.done = False
         self.seen_user: str | None = None
         self.seen_history: list[dict[str, str]] | None = None
         self.seen_system: str | None = None
+        self.seen_audio: bytes | None = None
+        self.seen_audio_rate: int | None = None
 
     async def stream(
         self,
@@ -31,12 +45,17 @@ class FakeLlm:
         user_text: str,
         *,
         system_prompt: str = "",
+        user_audio: bytes | None = None,
+        audio_sample_rate: int = 16000,
     ):
         self.seen_user = user_text
         self.seen_history = list(history)
         self.seen_system = system_prompt
+        self.seen_audio = user_audio
+        self.seen_audio_rate = audio_sample_rate if user_audio is not None else None
+        outgoing = self.audio_text if user_audio is not None else self.text
         try:
-            for char in self.text:
+            for char in outgoing:
                 await asyncio.sleep(self.delay)
                 yield char
         finally:
