@@ -42,16 +42,21 @@ python web_server.py
 
 ```shell
 python -m play
-# 解读改走真实 LLM：
-# YAE_PLAY_LLM=1 python -m play
 ```
 
-网页挂同一套编排：
+PowerShell 下开真实 LLM 解读：
 
-```shell
-YAE_WEB_PLAY=1 YAE_WEB_FAKE=1 python web_server.py
+```powershell
+$env:YAE_PLAY_LLM="1"; python -m play
 ```
 
-流程为采集问题 → 抽牌工具 → 解读（模板或 LLM，强制引用问题+牌面）→ 收束；指标事件追加到 `runs/play_turns.jsonl`。
+仪式演示页（推荐展示）：启动后打开 http://127.0.0.1:8787/rite
+
+```powershell
+$env:YAE_WEB_FAKE="1"; python web_server.py
+```
+
+路径：采集问题 → 点「抽三张」→ 解读（模板或 LLM，强制引用问题+牌面）→ 收束 / 再来一局。  
+闲聊壳仍在 `/`；设 `$env:YAE_WEB_PLAY="1"` 时 `/` 的文字入口也会走编排核。指标在 `runs/play_turns.jsonl`。
 
 推送到 GitHub 时，「提交检查」会把这次推送中的每一条提交单独检出并运行测试。
