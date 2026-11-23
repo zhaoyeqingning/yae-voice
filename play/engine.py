@@ -6,6 +6,17 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from play.coaching import QuestionCoach, TemplateCoach
+from play.intake import (
+    MAX_HISTORY,
+    MAX_INTAKE_PROBES,
+    IntakeGuide,
+    TemplateIntakeGuide,
+    compose_raw_question,
+    force_ready_slots,
+    is_chitchat,
+    looks_like_blocked,
+    slots_complete,
+)
 from play.reading import ReadingProvider, TemplateReader
 from play.tools import ToolRegistry
 from play.types import MetricEvent, Stage, ToolCall, ToolResult
@@ -55,11 +66,13 @@ class Engine:
         tools: ToolRegistry | None = None,
         reader: ReadingProvider | None = None,
         coach: QuestionCoach | None = None,
+        intake: IntakeGuide | None = None,
     ) -> None:
         self.playbook = playbook
         self.tools = tools or ToolRegistry()
         self.reader: ReadingProvider = reader or TemplateReader()
         self.coach: QuestionCoach = coach or TemplateCoach()
+        self.intake: IntakeGuide = intake or TemplateIntakeGuide()
         self.stage = playbook.initial_stage()
         self.slots: dict[str, str] = {}
         self.context: dict[str, Any] = {}
@@ -83,7 +96,13 @@ class Engine:
             return self._snapshot(["这一局已经结束了。想再来可以重新开一场。"], done=True)
 
         user = (text or "").strip()
-        decision = self.playbook.handle(self.stage, user, dict(self.slots), dict(self.context))
+        if self.stage is Stage.GATHER:
+            decision = await self._gather_decision(user)
+        else:
+            decision = self.playbook.handle(
+                self.stage, user, dict(self.slots), dict(self.context)
+            )
+
         turn_metrics: list[MetricEvent] = []
         tool_results: list[ToolResult] = []
         lines = list(decision.assistant_texts)
@@ -154,6 +173,64 @@ class Engine:
             tool_results=tool_results,
             metrics=turn_metrics,
             done=self.stage is Stage.DONE,
+        )
+
+    async def _gather_decision(self, user: str) -> PlaybookDecision:
+        """采集主路径：IntakeGuide（LLM 或模板）+ 代码门禁。"""
+        if is_chitchat(user, self.slots):
+            return PlaybookDecision(
+                assistant_texts=["抽牌前我需要你的问题。今天最想问的是哪一件？"],
+                violate="gather_without_question",
+            )
+        blocked = looks_like_blocked(user)
+        if blocked:
+            return PlaybookDecision(
+                assistant_texts=[blocked],
+                violate="gather_blocked_topic",
+            )
+
+        probes = int(self.context.get("intake_probes") or 0)
+        history = list(self.context.get("intake_history") or [])
+        turn = await self.intake.turn(
+            user,
+            dict(self.slots),
+            probes_used=probes,
+            history=history,
+        )
+
+        history = history + [{"role": "user", "text": user}]
+        if turn.assistant_text:
+            history.append({"role": "assistant", "text": turn.assistant_text})
+        history = history[-MAX_HISTORY:]
+
+        ctx: dict[str, Any] = {"intake_history": history}
+        new_probes = probes + (turn.probes_delta or 0)
+        ctx["intake_probes"] = new_probes
+
+        updates = dict(turn.slot_updates)
+        merged = {**self.slots, **updates}
+        ready = turn.ready
+
+        # 代码门禁：达上限或自称 ready 时强制齐槽
+        if ready or new_probes >= MAX_INTAKE_PROBES:
+            if not slots_complete(merged) or not (merged.get("raw_question") or "").strip():
+                updates.update(force_ready_slots(merged, user))
+            elif not (updates.get("raw_question") or merged.get("raw_question")):
+                updates["raw_question"] = compose_raw_question({**merged, **updates})
+            return PlaybookDecision(
+                assistant_texts=[],
+                slot_updates=updates,
+                context_updates=ctx,
+                next_stage=Stage.DRAW,
+                violate=turn.violate,
+            )
+
+        texts = [turn.assistant_text] if turn.assistant_text else []
+        return PlaybookDecision(
+            assistant_texts=texts,
+            slot_updates=updates,
+            context_updates=ctx,
+            violate=turn.violate,
         )
 
     async def _ensure_model_question(self, stage: Stage) -> str | None:

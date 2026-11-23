@@ -1,4 +1,4 @@
-"""占卜 playbook：多轮采集 →（静默改写）→ 抽卡 → 解读 → 收束。
+"""占卜 playbook：采集（由 Engine+IntakeGuide）→ 抽卡 → 解读 → 收束。
 
 用户只见原话/焦点句；改写写入 question 槽供模型解读。
 """
@@ -8,7 +8,6 @@ from __future__ import annotations
 from typing import Any
 
 from play.engine import PlaybookDecision
-from play.intake import is_chitchat, process_intake
 from play.types import Stage, ToolCall
 
 _DRAW_WORDS = ("抽", "开始", "翻牌", "来吧", "好了", "可以了", "就绪")
@@ -18,7 +17,15 @@ DISCLAIMER = (
     "开始前说明：这是自我觉察与决策参考，不是医疗、法律或财务建议，也不作宿命断言。"
 )
 
-_INTAKE_SLOT_KEYS = ("seed", "domain", "situation", "want", "constraint", "raw_question", "question")
+_INTAKE_SLOT_KEYS = (
+    "seed",
+    "domain",
+    "situation",
+    "want",
+    "constraint",
+    "raw_question",
+    "question",
+)
 
 
 class DivinationPlaybook:
@@ -52,8 +59,11 @@ class DivinationPlaybook:
         slots: dict[str, str],
         context: dict[str, Any],
     ) -> PlaybookDecision:
+        # gather 由 Engine._gather_decision + IntakeGuide 处理
         if stage is Stage.GATHER:
-            return self._gather(user_text, slots, context)
+            return PlaybookDecision(
+                assistant_texts=["先说今天想问的事。"],
+            )
         if stage is Stage.DRAW:
             return self._draw(user_text, slots, context)
         if stage is Stage.INTERPRET:
@@ -71,38 +81,6 @@ class DivinationPlaybook:
                 next_stage=Stage.DRAW,
             )
         return PlaybookDecision(assistant_texts=["这一局已经结束了。"])
-
-    def _gather(
-        self,
-        user_text: str,
-        slots: dict[str, str],
-        context: dict[str, Any],
-    ) -> PlaybookDecision:
-        if is_chitchat(user_text, slots):
-            return PlaybookDecision(
-                assistant_texts=["抽牌前我需要你的问题。今天最想问的是哪一件？"],
-                violate="gather_without_question",
-            )
-        probes = int(context.get("intake_probes") or 0)
-        turn = process_intake(user_text, slots, probes_used=probes)
-        ctx: dict[str, Any] = {}
-        if turn.probes_delta:
-            ctx["intake_probes"] = probes + turn.probes_delta
-        if turn.ready:
-            return PlaybookDecision(
-                assistant_texts=[],
-                slot_updates=turn.slot_updates,
-                context_updates=ctx,
-                next_stage=Stage.DRAW,
-                violate=turn.violate,
-            )
-        texts = [turn.assistant_text] if turn.assistant_text else []
-        return PlaybookDecision(
-            assistant_texts=texts,
-            slot_updates=turn.slot_updates,
-            context_updates=ctx,
-            violate=turn.violate,
-        )
 
     def _draw(
         self,
@@ -151,6 +129,7 @@ class DivinationPlaybook:
                 "proposed_question": "",
                 "propose_reason": "",
                 "intake_probes": 0,
+                "intake_history": [],
             },
             next_stage=Stage.GATHER,
         )

@@ -14,8 +14,12 @@ def _reload_web(monkeypatch, *, play: bool = False, fake: bool = True):
         monkeypatch.delenv("YAE_WEB_PLAY", raising=False)
     if fake:
         monkeypatch.setenv("YAE_WEB_FAKE", "1")
+        # 隔离外壳残留的 YAE_PLAY_LLM，仪式测例走模板
+        monkeypatch.setenv("YAE_PLAY_TEMPLATE", "1")
+        monkeypatch.delenv("YAE_PLAY_LLM", raising=False)
     else:
         monkeypatch.delenv("YAE_WEB_FAKE", raising=False)
+        monkeypatch.delenv("YAE_PLAY_TEMPLATE", raising=False)
     import web_server
 
     importlib.reload(web_server)

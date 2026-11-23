@@ -1,16 +1,35 @@
-"""采集期多轮问询：填 domain / situation / want，齐槽或达上限后成问。"""
+"""采集期多轮问询：LLM 主路径填槽追问，模板回落；代码硬门禁齐槽/轮次。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Protocol
+
+from ports import Llm
 
 MAX_INTAKE_PROBES = 3
+MAX_HISTORY = 6
 
 _READY_WORDS = ("就这样", "可以抽", "抽吧", "开始吧", "够了", "不用问了", "直接抽")
 _DOMAIN_WORK = ("工作", "离职", "跳槽", "辞职", "上班", "老板", "同事", "面试", "事业", "职场")
 _DOMAIN_LOVE = ("感情", "恋爱", "分手", "复合", "喜欢", "暗恋", "婚姻", "伴侣", "前任", "对象")
 _DOMAIN_SELF = ("自己", "焦虑", "状态", "情绪", "内耗", "意义", "成长", "迷茫")
 _DOMAIN_DECISION = ("该不该", "选择", "还是", "二选一", "决定", "要不要")
+
+INTAKE_SYSTEM = (
+    "你是占卜仪式的开场问询师，用简体中文。"
+    "目标：通过多轮对话收齐领域、现状、想弄清的焦点，再允许抽牌。"
+    "每轮只问一个缺口；不要一次问两件事；不要剧透牌义；不做医疗法律结论。"
+    "用户说「就这样/抽吧」时尽量 READY=yes。"
+    "焦点落在用户自己能看见或能做的一侧。"
+    "严格按下列行输出，空槽写 - ：\n"
+    "READY: yes|no\n"
+    "DOMAIN: ...\n"
+    "SITUATION: ...\n"
+    "WANT: ...\n"
+    "CONSTRAINT: ...\n"
+    "SAY: （对用户说的一句；READY=yes 时可写 -）"
+)
 
 
 @dataclass(frozen=True)
@@ -20,6 +39,17 @@ class IntakeTurn:
     ready: bool
     probes_delta: int = 0
     violate: str = ""
+
+
+class IntakeGuide(Protocol):
+    async def turn(
+        self,
+        user_text: str,
+        slots: dict[str, str],
+        *,
+        probes_used: int,
+        history: list[dict[str, str]],
+    ) -> IntakeTurn: ...
 
 
 def _get(slots: dict[str, str], key: str) -> str:
@@ -73,7 +103,7 @@ def next_probe_question(slots: dict[str, str]) -> str:
     return ""
 
 
-def _looks_like_blocked(text: str) -> str:
+def looks_like_blocked(text: str) -> str:
     medical = ("确诊", "吃药", "自杀", "抑郁用药", "看病", "手术")
     legal = ("起诉", "律师", "判刑", "官司")
     lower = text.lower()
@@ -84,17 +114,26 @@ def _looks_like_blocked(text: str) -> str:
     return ""
 
 
-def _force_ready(merged: dict[str, str], updates: dict[str, str], text: str) -> IntakeTurn:
+def force_ready_slots(slots: dict[str, str], text: str = "") -> dict[str, str]:
+    """代码门禁：补齐缺槽并写出 raw_question。"""
+    merged = {k: v for k, v in slots.items() if (v or "").strip()}
+    updates: dict[str, str] = {}
     if not _get(merged, "domain"):
         updates["domain"] = infer_domain(_get(merged, "seed") or text) or "自我"
         merged["domain"] = updates["domain"]
     if not _get(merged, "situation"):
-        updates["situation"] = _get(merged, "seed") or text
+        updates["situation"] = _get(merged, "seed") or text or "当下有件事想看清"
         merged["situation"] = updates["situation"]
     if not _get(merged, "want"):
         updates["want"] = compose_raw_question(merged)
         merged["want"] = updates["want"]
     updates["raw_question"] = compose_raw_question(merged)
+    return updates
+
+
+def _force_ready(merged: dict[str, str], updates: dict[str, str], text: str) -> IntakeTurn:
+    forced = force_ready_slots({**merged, **updates}, text)
+    updates.update(forced)
     return IntakeTurn(slot_updates=updates, assistant_text="", ready=True)
 
 
@@ -104,7 +143,7 @@ def process_intake(
     *,
     probes_used: int,
 ) -> IntakeTurn:
-    """处理采集期一轮用户输入。"""
+    """模板路径：规则填槽（测例与无 LLM 时使用）。"""
     text = (user_text or "").strip()
     if not text:
         return IntakeTurn(
@@ -113,7 +152,7 @@ def process_intake(
             ready=False,
         )
 
-    blocked = _looks_like_blocked(text)
+    blocked = looks_like_blocked(text)
     if blocked:
         return IntakeTurn(
             slot_updates={},
@@ -149,7 +188,6 @@ def process_intake(
             updates["domain"] = domain
             merged["domain"] = domain
             has_domain = True
-        # 首句带领域关键词时，整句也作现状
         if has_domain and not has_situation and len(text) >= 6:
             updates["situation"] = text
             merged["situation"] = text
@@ -194,3 +232,166 @@ def is_chitchat(text: str, slots: dict[str, str]) -> bool:
     if len(text) <= 4 and any(g in lower for g in greetings):
         return True
     return any(g == text.strip() for g in ("你好", "在吗", "嗨"))
+
+
+def parse_intake_protocol(blob: str) -> dict[str, str]:
+    """解析 READY/DOMAIN/.../SAY 行协议。"""
+    out: dict[str, str] = {}
+    for raw in (blob or "").splitlines():
+        line = raw.strip()
+        if not line or ":" not in line:
+            continue
+        key, _, val = line.partition(":")
+        key = key.strip().upper()
+        val = val.strip()
+        if key in {"READY", "DOMAIN", "SITUATION", "WANT", "CONSTRAINT", "SAY"}:
+            out[key] = val
+    return out
+
+
+def _dash_to_empty(value: str) -> str:
+    v = (value or "").strip()
+    if v in {"", "-", "—", "无"}:
+        return ""
+    return v
+
+
+def apply_protocol_to_turn(
+    parsed: dict[str, str],
+    slots: dict[str, str],
+    user_text: str,
+    *,
+    probes_used: int,
+) -> IntakeTurn:
+    """把协议解析结果收成 IntakeTurn，并施加代码门禁。"""
+    updates: dict[str, str] = {}
+    merged = {k: v for k, v in slots.items() if (v or "").strip()}
+    text = (user_text or "").strip()
+    if not _get(merged, "seed") and text:
+        updates["seed"] = text
+        merged["seed"] = text
+
+    for slot_key, proto_key in (
+        ("domain", "DOMAIN"),
+        ("situation", "SITUATION"),
+        ("want", "WANT"),
+        ("constraint", "CONSTRAINT"),
+    ):
+        val = _dash_to_empty(parsed.get(proto_key, ""))
+        if val:
+            updates[slot_key] = val
+            merged[slot_key] = val
+
+    say = _dash_to_empty(parsed.get("SAY", ""))
+    ready_flag = (parsed.get("READY") or "").strip().lower() in {"yes", "y", "true", "1"}
+
+    # 达上限：强制成问
+    if probes_used >= MAX_INTAKE_PROBES:
+        return _force_ready(merged, updates, text)
+
+    if ready_flag or slots_complete(merged):
+        if slots_complete(merged) or ready_flag:
+            forced = force_ready_slots({**merged, **updates}, text)
+            updates.update(forced)
+            # 模型自称 ready 但缺槽时已由 force 补齐
+            return IntakeTurn(slot_updates=updates, assistant_text="", ready=True)
+
+    if not say:
+        say = next_probe_question(merged) or "还能再具体一点吗？"
+    return IntakeTurn(
+        slot_updates=updates,
+        assistant_text=say,
+        ready=False,
+        probes_delta=1,
+    )
+
+
+def build_intake_user_prompt(
+    user_text: str,
+    slots: dict[str, str],
+    *,
+    probes_used: int,
+    history: list[dict[str, str]],
+) -> str:
+    lines = [
+        f"已追问轮次：{probes_used}/{MAX_INTAKE_PROBES}",
+        "当前槽位：",
+        f"- domain: {_get(slots, 'domain') or '-'}",
+        f"- situation: {_get(slots, 'situation') or '-'}",
+        f"- want: {_get(slots, 'want') or '-'}",
+        f"- constraint: {_get(slots, 'constraint') or '-'}",
+        f"- seed: {_get(slots, 'seed') or '-'}",
+    ]
+    if history:
+        lines.append("最近对话：")
+        for item in history[-MAX_HISTORY:]:
+            role = item.get("role", "user")
+            lines.append(f"- {role}: {item.get('text', '')}")
+    lines.append(f"本轮用户：{user_text.strip()}")
+    lines.append("请输出协议行。")
+    return "\n".join(lines)
+
+
+class TemplateIntakeGuide:
+    async def turn(
+        self,
+        user_text: str,
+        slots: dict[str, str],
+        *,
+        probes_used: int,
+        history: list[dict[str, str]],
+    ) -> IntakeTurn:
+        _ = history
+        return process_intake(user_text, slots, probes_used=probes_used)
+
+
+class LlmIntakeGuide:
+    def __init__(self, llm: Llm) -> None:
+        self.llm = llm
+        self._fallback = TemplateIntakeGuide()
+
+    async def turn(
+        self,
+        user_text: str,
+        slots: dict[str, str],
+        *,
+        probes_used: int,
+        history: list[dict[str, str]],
+    ) -> IntakeTurn:
+        text = (user_text or "").strip()
+        if not text:
+            return await self._fallback.turn(
+                text, slots, probes_used=probes_used, history=history
+            )
+        blocked = looks_like_blocked(text)
+        if blocked:
+            return IntakeTurn(
+                slot_updates={},
+                assistant_text=blocked,
+                ready=False,
+                violate="gather_blocked_topic",
+            )
+        prompt = build_intake_user_prompt(
+            text, slots, probes_used=probes_used, history=history
+        )
+        parts: list[str] = []
+        try:
+            async for delta in self.llm.stream(
+                [],
+                prompt,
+                system_prompt=INTAKE_SYSTEM,
+            ):
+                parts.append(delta)
+        except Exception:
+            return await self._fallback.turn(
+                text, slots, probes_used=probes_used, history=history
+            )
+        blob = "".join(parts).strip()
+        parsed = parse_intake_protocol(blob)
+        if "READY" not in parsed and "SAY" not in parsed:
+            return await self._fallback.turn(
+                text, slots, probes_used=probes_used, history=history
+            )
+        return apply_protocol_to_turn(
+            parsed, slots, text, probes_used=probes_used
+        )

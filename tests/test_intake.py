@@ -1,5 +1,6 @@
 from play.intake import (
     MAX_INTAKE_PROBES,
+    TemplateIntakeGuide,
     compose_raw_question,
     process_intake,
     slots_complete,
@@ -50,3 +51,16 @@ def test_ready_words_force_draw():
     turn = process_intake("就这样抽吧", slots, probes_used=1)
     assert turn.ready
     assert "raw_question" in turn.slot_updates
+
+
+def test_template_intake_guide_async():
+    import asyncio
+
+    async def scenario() -> None:
+        guide = TemplateIntakeGuide()
+        turn = await guide.turn(
+            "我该不该换工作？", {}, probes_used=0, history=[]
+        )
+        assert turn.ready
+
+    asyncio.run(scenario())

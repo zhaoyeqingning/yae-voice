@@ -7,6 +7,7 @@ from typing import Any
 
 from play.coaching import LlmCoach, QuestionCoach, TemplateCoach
 from play.engine import Engine, TurnResult
+from play.intake import IntakeGuide, LlmIntakeGuide, TemplateIntakeGuide
 from play.playbooks import DivinationPlaybook
 from play.reading import LlmReader, ReadingProvider, TemplateReader
 from play.types import Stage
@@ -16,6 +17,7 @@ async def build_play_engine(*, prefer_llm: bool) -> tuple[Engine, str]:
     """返回 (engine, reader_label)。"""
     reader: ReadingProvider = TemplateReader()
     coach: QuestionCoach = TemplateCoach()
+    intake: IntakeGuide = TemplateIntakeGuide()
     label = "template"
     if prefer_llm:
         try:
@@ -35,13 +37,17 @@ async def build_play_engine(*, prefer_llm: bool) -> tuple[Engine, str]:
             )
             reader = LlmReader(llm)
             coach = LlmCoach(llm)
+            intake = LlmIntakeGuide(llm)
             label = f"llm:{model}"
         except Exception as exc:
-            print(f"玩法 LLM 不可用，改写/解读改用模板: {exc}", flush=True)
+            print(f"玩法 LLM 不可用，问询/改写/解读改用模板: {exc}", flush=True)
             reader = TemplateReader()
             coach = TemplateCoach()
+            intake = TemplateIntakeGuide()
             label = "template"
-    return Engine(DivinationPlaybook(), reader=reader, coach=coach), label
+    return Engine(
+        DivinationPlaybook(), reader=reader, coach=coach, intake=intake
+    ), label
 
 
 def play_enabled() -> bool:
