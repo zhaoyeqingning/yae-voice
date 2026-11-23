@@ -38,4 +38,12 @@ python web_server.py
 
 浏览器打开 http://127.0.0.1:8787 。有 `.env` 密钥时走真实 LLM/TTS；否则或设 `YAE_WEB_FAKE=1` 用假链路。
 
+玩法编排（阶段 A：文本占卜状态机，不经 ASR/TTS）：
+
+```shell
+python -m play
+```
+
+流程为采集问题 → 抽牌工具 → 解读 → 收束；指标事件追加到 `runs/play_turns.jsonl`。
+
 推送到 GitHub 时，「提交检查」会把这次推送中的每一条提交单独检出并运行测试。
