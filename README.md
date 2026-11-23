@@ -56,7 +56,7 @@ $env:YAE_PLAY_LLM="1"; python -m play
 $env:YAE_WEB_FAKE="1"; python web_server.py
 ```
 
-路径：采集问题 → 点「抽三张」→ 解读（模板或 LLM，强制引用问题+牌面）→ 收束 / 再来一局。  
-闲聊壳仍在 `/`；设 `$env:YAE_WEB_PLAY="1"` 时 `/` 的文字入口也会走编排核。指标在 `runs/play_turns.jsonl`。
+路径：知情声明 → 采集原话 → **确认改写问题** → 点「抽三张」→ 四段解读（总览/逐牌/串联/一步）→ 收束 / 再来一局。  
+规格见 [docs/占卜编排规格.md](docs/占卜编排规格.md)。闲聊壳仍在 `/`。指标在 `runs/play_turns.jsonl`。
 
 推送到 GitHub 时，「提交检查」会把这次推送中的每一条提交单独检出并运行测试。
