@@ -337,7 +337,9 @@ async def play_start() -> dict[str, Any]:
         state.play_generation += 1
         generation = state.play_generation
         turn = await state.engine.start()
-    return turn_to_json(turn, generation=generation)
+    return turn_to_json(
+        turn, generation=generation, reader=state.play_reader
+    )
 
 
 @app.post("/api/play/action")
@@ -360,7 +362,9 @@ async def play_action(body: PlayActionBody) -> dict[str, Any]:
             state.play_generation += 1
             generation = state.play_generation
             turn = await state.engine.start()
-            return turn_to_json(turn, generation=generation)
+            return turn_to_json(
+                turn, generation=generation, reader=state.play_reader
+            )
         state.play_generation += 1
         generation = state.play_generation
         try:
@@ -368,8 +372,14 @@ async def play_action(body: PlayActionBody) -> dict[str, Any]:
                 state.engine, action=action, text=body.text
             )
         except ValueError as exc:
-            return {"error": str(exc), "generation": generation}
-    return turn_to_json(turn, generation=generation)
+            return {
+                "error": str(exc),
+                "generation": generation,
+                "reader": state.play_reader,
+            }
+    return turn_to_json(
+        turn, generation=generation, reader=state.play_reader
+    )
 
 
 @app.get("/api/play/state")
