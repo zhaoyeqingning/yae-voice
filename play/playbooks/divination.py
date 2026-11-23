@@ -28,7 +28,8 @@ class DivinationPlaybook:
                 f"好，我们围绕「{question}」抽三张。准备好了就说「抽牌」。",
             ]
         if stage is Stage.INTERPRET:
-            return self._interpret_lines(slots, context)
+            # 解读正文由 Engine.reader 生成，playbook 只负责阶段词。
+            return []
         if stage is Stage.CLOSE:
             return [
                 "这一签先收到这里。想结束就说「结束」，想再问一件事也可以直接说。",
@@ -119,25 +120,6 @@ class DivinationPlaybook:
             context_updates={"cards": []},
             next_stage=Stage.DRAW,
         )
-
-    def _interpret_lines(
-        self, slots: dict[str, str], context: dict[str, Any]
-    ) -> list[str]:
-        question = slots.get("question", "")
-        cards = context.get("cards") or []
-        if not cards:
-            return ["桌上还没有牌，我们先抽。"]
-        parts = [
-            f"你问的是「{question}」。",
-            "牌面是：",
-        ]
-        for card in cards:
-            parts.append(
-                f"第{card['position']}张「{card['name']}」——{card['meaning']}。"
-            )
-        parts.append("合在一起看：先澄清自己要什么，再小步推进，把选择收束成一件可做的事。")
-        return [" ".join(parts)]
-
 
 def _wants_draw(text: str) -> bool:
     return any(word in text for word in _DRAW_WORDS)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from play.reading import ReadingProvider, TemplateReader
 from play.tools import ToolRegistry
 from play.types import MetricEvent, Stage, ToolCall, ToolResult
 
@@ -51,27 +52,30 @@ class Engine:
         self,
         playbook: Playbook,
         tools: ToolRegistry | None = None,
+        reader: ReadingProvider | None = None,
     ) -> None:
         self.playbook = playbook
         self.tools = tools or ToolRegistry()
+        # 默认模板解读，保证无密钥也能跑完一局
+        self.reader: ReadingProvider = reader or TemplateReader()
         self.stage = playbook.initial_stage()
         self.slots: dict[str, str] = {}
         self.context: dict[str, Any] = {}
         self.metrics: list[MetricEvent] = []
         self._started = False
 
-    def start(self) -> TurnResult:
+    async def start(self) -> TurnResult:
         """开局：进入首阶段并说出主持词。"""
         if self._started:
             return self._snapshot([])
         self._started = True
         self._emit("stage_enter", self.stage)
-        lines = list(self.playbook.on_enter(self.stage, self.slots, self.context))
+        lines = await self._lines_for_stage(self.stage)
         return self._snapshot(lines)
 
-    def handle_user(self, text: str) -> TurnResult:
+    async def handle_user(self, text: str) -> TurnResult:
         if not self._started:
-            boot = self.start()
+            boot = await self.start()
             if not (text or "").strip():
                 return boot
         if self.stage is Stage.DONE:
@@ -126,7 +130,7 @@ class Engine:
             self._emit("stage_complete", self.stage, sink=turn_metrics)
             self.stage = decision.next_stage
             self._emit("stage_enter", self.stage, sink=turn_metrics)
-            lines.extend(self.playbook.on_enter(self.stage, self.slots, self.context))
+            lines.extend(await self._lines_for_stage(self.stage))
             if self.stage is Stage.DONE:
                 done_event = MetricEvent(
                     kind="session_complete",
@@ -146,6 +150,33 @@ class Engine:
             metrics=turn_metrics,
             done=self.stage is Stage.DONE,
         )
+
+    async def _lines_for_stage(self, stage: Stage) -> list[str]:
+        if stage is Stage.INTERPRET:
+            question = self.slots.get("question", "")
+            cards = list(self.context.get("cards") or [])
+            try:
+                reading = await self.reader.compose(question, cards)
+            except ValueError as exc:
+                event = MetricEvent(
+                    kind="violate",
+                    stage=stage.value,
+                    name="reading_missing_context",
+                    ok=False,
+                    detail={"error": str(exc)},
+                )
+                self.metrics.append(event)
+                return [f"还不能解读：{exc}"]
+            event = MetricEvent(
+                kind="tool_call",
+                stage=stage.value,
+                name="compose_reading",
+                ok=True,
+                detail={"chars": len(reading)},
+            )
+            self.metrics.append(event)
+            return [reading]
+        return list(self.playbook.on_enter(stage, self.slots, self.context))
 
     def _emit(
         self,

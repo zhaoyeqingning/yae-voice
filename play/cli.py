@@ -2,15 +2,43 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 from pathlib import Path
 
 from play.engine import Engine
 from play.playbooks import DivinationPlaybook
+from play.reading import LlmReader, ReadingProvider, TemplateReader
 
 
-def main() -> None:
-    engine = Engine(DivinationPlaybook())
+async def _build_engine() -> Engine:
+    use_llm = os.getenv("YAE_PLAY_LLM", "").strip().lower() in {"1", "true", "yes"}
+    reader: ReadingProvider = TemplateReader()
+    if use_llm:
+        from live_smoke import resolve_model
+        from providers.config import load_settings
+        from providers.openlux_llm import OpenluxLlm
+
+        settings = load_settings()
+        model = await resolve_model(
+            settings.llm_base_url, settings.llm_api_key, settings.llm_model
+        )
+        llm = OpenluxLlm(
+            base_url=settings.llm_base_url,
+            api_key=settings.llm_api_key,
+            model=model,
+            enable_thinking=settings.llm_enable_thinking,
+        )
+        reader = LlmReader(llm)
+        print(f"解读: LLM ({model})")
+    else:
+        print("解读: 模板（设 YAE_PLAY_LLM=1 可改走真实模型）")
+    return Engine(DivinationPlaybook(), reader=reader)
+
+
+async def _run() -> None:
+    engine = await _build_engine()
     log_path = Path("runs/play_turns.jsonl")
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -21,9 +49,7 @@ def main() -> None:
         record = {
             "stage": turn.stage.value,
             "slots": turn.slots,
-            "context": {
-                "cards": turn.context.get("cards"),
-            },
+            "context": {"cards": turn.context.get("cards")},
             "assistant_texts": turn.assistant_texts,
             "metrics": [
                 {
@@ -39,8 +65,8 @@ def main() -> None:
         with log_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    print("占卜编排 CLI。空行回车开始；输入 quit 退出。")
-    turn = engine.start()
+    print("占卜编排 CLI。输入 quit 退出。")
+    turn = await engine.start()
     emit(turn)
     while True:
         try:
@@ -50,11 +76,15 @@ def main() -> None:
             break
         if user.lower() in {"quit", "exit", "q"}:
             break
-        turn = engine.handle_user(user)
+        turn = await engine.handle_user(user)
         emit(turn)
         if turn.done:
             break
     print(f"指标事件数={len(engine.metrics)}，明细已追加 {log_path}")
+
+
+def main() -> None:
+    asyncio.run(_run())
 
 
 if __name__ == "__main__":

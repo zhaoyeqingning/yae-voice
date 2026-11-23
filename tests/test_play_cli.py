@@ -1,5 +1,7 @@
 """CLI 模块可导入，并对局入口能跑完一局。"""
 
+import asyncio
+
 from play.cli import main
 from play.engine import Engine
 from play.playbooks import DivinationPlaybook
@@ -11,10 +13,13 @@ def test_cli_main_is_callable():
 
 
 def test_module_entry_happy_path_matches_playbook():
-    engine = Engine(DivinationPlaybook())
-    engine.start()
-    engine.handle_user("我该不该换工作？")
-    engine.handle_user("抽牌")
-    engine.handle_user("嗯")
-    done = engine.handle_user("结束")
-    assert done.stage is Stage.DONE
+    async def scenario() -> None:
+        engine = Engine(DivinationPlaybook())
+        await engine.start()
+        await engine.handle_user("我该不该换工作？")
+        await engine.handle_user("抽牌")
+        await engine.handle_user("嗯")
+        done = await engine.handle_user("结束")
+        assert done.stage is Stage.DONE
+
+    asyncio.run(scenario())
