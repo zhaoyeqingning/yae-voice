@@ -42,8 +42,16 @@ python web_server.py
 
 ```shell
 python -m play
+# 解读改走真实 LLM：
+# YAE_PLAY_LLM=1 python -m play
 ```
 
-流程为采集问题 → 抽牌工具 → 解读 → 收束；指标事件追加到 `runs/play_turns.jsonl`。
+网页挂同一套编排：
+
+```shell
+YAE_WEB_PLAY=1 YAE_WEB_FAKE=1 python web_server.py
+```
+
+流程为采集问题 → 抽牌工具 → 解读（模板或 LLM，强制引用问题+牌面）→ 收束；指标事件追加到 `runs/play_turns.jsonl`。
 
 推送到 GitHub 时，「提交检查」会把这次推送中的每一条提交单独检出并运行测试。
