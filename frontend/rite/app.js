@@ -1,24 +1,32 @@
-const STAGE_ORDER = ["gather", "draw", "interpret", "close", "done"];
+const STAGE_ORDER = ["gather", "confirm", "draw", "interpret", "close", "done"];
 
 const HINT_COPY = {
   gather_without_question: "抽牌前需要先有一个问题。",
   interpret_before_draw: "抽牌前我先不解读。",
-  draw_without_question: "还没有问题，先回到采集。",
+  draw_without_question: "还没有确认问题。",
   reading_missing_context: "牌面或问题还不全，暂时不能解读。",
+  coach_missing_raw: "还没有原话，无法改写。",
 };
 
 const els = {
   stages: [...document.querySelectorAll(".stage-lamp")],
+  questionLabel: document.getElementById("question-label"),
   questionPill: document.getElementById("question-pill"),
+  proposeReason: document.getElementById("propose-reason"),
   narration: document.getElementById("narration"),
   hint: document.getElementById("hint"),
   reading: document.getElementById("reading"),
-  readingText: document.getElementById("reading-text"),
+  readingOverview: document.getElementById("reading-overview"),
+  readingCards: document.getElementById("reading-cards"),
+  readingSynthesis: document.getElementById("reading-synthesis"),
+  readingStep: document.getElementById("reading-step"),
   gatherForm: document.getElementById("gather-form"),
   askForm: document.getElementById("ask-form"),
   actions: document.getElementById("actions"),
   input: document.getElementById("input"),
   askInput: document.getElementById("ask-input"),
+  btnAccept: document.getElementById("btn-accept"),
+  btnOriginal: document.getElementById("btn-original"),
   btnDraw: document.getElementById("btn-draw"),
   btnContinue: document.getElementById("btn-continue"),
   btnEnd: document.getElementById("btn-end"),
@@ -27,8 +35,7 @@ const els = {
 };
 
 let busy = false;
-let stage = "gather";
-let lastReading = "";
+let lastReading = null;
 
 function setBusy(on) {
   busy = on;
@@ -36,23 +43,39 @@ function setBusy(on) {
 }
 
 function setStages(current) {
-  stage = current;
   const idx = STAGE_ORDER.indexOf(current === "done" ? "close" : current);
   els.stages.forEach((lamp) => {
     const key = lamp.dataset.stage;
     const lampIdx = STAGE_ORDER.indexOf(key);
-    lamp.classList.toggle("is-active", key === current || (current === "done" && key === "close"));
-    lamp.classList.toggle("is-done", lampIdx < idx);
+    lamp.classList.toggle(
+      "is-active",
+      key === current || (current === "done" && key === "close")
+    );
+    lamp.classList.toggle("is-done", lampIdx >= 0 && lampIdx < idx);
   });
 }
 
-function setQuestion(text) {
-  els.questionPill.textContent = text?.trim() ? text.trim() : "尚未写下问题";
+function setQuestion(data) {
+  const stage = data.stage;
+  if (stage === "confirm") {
+    els.questionLabel.textContent = "改写提案";
+    els.questionPill.textContent = data.proposed_question || data.slots?.raw_question || "—";
+    if (data.propose_reason) {
+      els.proposeReason.hidden = false;
+      els.proposeReason.textContent = data.propose_reason;
+    } else {
+      els.proposeReason.hidden = true;
+    }
+    return;
+  }
+  els.proposeReason.hidden = true;
+  els.questionLabel.textContent = "你问的是";
+  const q = data.slots?.question || data.slots?.raw_question;
+  els.questionPill.textContent = q?.trim() ? q.trim() : "尚未写下问题";
 }
 
 function setNarration(lines) {
-  const text = (lines || []).filter(Boolean).join("\n");
-  els.narration.textContent = text || "…";
+  els.narration.textContent = (lines || []).filter(Boolean).join("\n") || "…";
 }
 
 function setHint(names) {
@@ -88,39 +111,45 @@ function renderCards(cards) {
   });
 }
 
-function setReading(stageName, texts, cards) {
-  const show = stageName === "interpret" || stageName === "close" || stageName === "done";
+function setReading(stageName, reading) {
+  const show = ["interpret", "close", "done"].includes(stageName);
   if (!show) {
-    lastReading = "";
+    lastReading = null;
     els.reading.hidden = true;
-    els.readingText.textContent = "";
     return;
   }
-  // 解读正文：去掉抽牌提示；收束阶段沿用上一句解读
-  const body = (texts || [])
-    .filter((t) => t && !t.includes("三张牌出来了") && !t.includes("这一签先收到"))
-    .join("\n")
-    .trim();
-  if (body && cards?.length) lastReading = body;
+  if (reading) lastReading = reading;
   if (!lastReading) {
     els.reading.hidden = true;
     return;
   }
   els.reading.hidden = false;
-  els.readingText.textContent = lastReading;
+  els.readingOverview.textContent = lastReading.overview || "";
+  els.readingSynthesis.textContent = lastReading.synthesis || "";
+  els.readingStep.textContent = lastReading.one_step || "";
+  els.readingCards.replaceChildren();
+  (lastReading.per_card || []).forEach((line) => {
+    const li = document.createElement("li");
+    li.textContent = line;
+    els.readingCards.appendChild(li);
+  });
 }
 
 function setDock(stageName, done) {
   const gather = stageName === "gather";
+  const confirm = stageName === "confirm";
   const draw = stageName === "draw";
   const interpret = stageName === "interpret";
   const close = stageName === "close";
   const finished = stageName === "done" || done;
 
   els.gatherForm.hidden = !gather;
-  els.askForm.hidden = !(close && !finished);
-  els.actions.hidden = !(draw || interpret || close || finished);
+  els.askForm.hidden = !(confirm || (close && !finished));
+  els.askInput.placeholder = confirm ? "自己改一句…" : "换一个问题…";
+  els.actions.hidden = !(confirm || draw || interpret || close || finished);
 
+  els.btnAccept.hidden = !confirm;
+  els.btnOriginal.hidden = !confirm;
   els.btnDraw.hidden = !draw;
   els.btnContinue.hidden = !interpret;
   els.btnEnd.hidden = !(close && !finished);
@@ -132,16 +161,16 @@ function applyState(data) {
     setNarration([data.error]);
     return;
   }
-  if (data.stage === "gather" || data.stage === "draw") {
-    if (!(data.cards && data.cards.length)) lastReading = "";
+  if (data.stage === "gather") {
+    lastReading = null;
+    if (!data.cards?.length) resetCards();
   }
-  if (data.stage === "gather" && !data.cards?.length) resetCards();
   setStages(data.stage);
-  setQuestion(data.slots?.question);
+  setQuestion(data);
   setNarration(data.assistant_texts);
   setHint(data.hints);
   renderCards(data.cards);
-  setReading(data.stage, data.assistant_texts, data.cards);
+  setReading(data.stage, data.reading);
   setDock(data.stage, data.done);
 }
 
@@ -170,8 +199,7 @@ async function runAction(action, text = "") {
 async function boot() {
   setBusy(true);
   try {
-    const data = await post("/api/play/start", {});
-    applyState(data);
+    applyState(await post("/api/play/start", {}));
   } catch (err) {
     setNarration([`入场失败：${err.message || err}`]);
   } finally {
@@ -184,7 +212,7 @@ els.gatherForm.addEventListener("submit", (event) => {
   const text = els.input.value.trim();
   if (!text) return;
   els.input.value = "";
-  runAction("confirm_question", text);
+  runAction("submit_question", text);
 });
 
 els.askForm.addEventListener("submit", (event) => {
@@ -192,9 +220,16 @@ els.askForm.addEventListener("submit", (event) => {
   const text = els.askInput.value.trim();
   if (!text) return;
   els.askInput.value = "";
-  runAction("ask_again", text);
+  if (stageIsConfirm()) runAction("text", text);
+  else runAction("ask_again", text);
 });
 
+function stageIsConfirm() {
+  return document.querySelector('.stage-lamp[data-stage="confirm"].is-active');
+}
+
+els.btnAccept.addEventListener("click", () => runAction("accept_proposed"));
+els.btnOriginal.addEventListener("click", () => runAction("use_original"));
 els.btnDraw.addEventListener("click", () => runAction("draw"));
 els.btnContinue.addEventListener("click", () => runAction("continue"));
 els.btnEnd.addEventListener("click", () => runAction("end"));

@@ -105,6 +105,11 @@ body { min-height: 100dvh; }
   font-size: 1.05rem;
   color: var(--text);
 }
+.propose-reason {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
 
 .table {
   display: grid;
@@ -188,17 +193,37 @@ body { min-height: 100dvh; }
   animation: rise 0.45s ease;
 }
 .reading h2 {
-  margin: 0 0 8px;
+  margin: 0 0 12px;
   font-family: var(--display);
   font-size: 1rem;
   color: var(--brass);
   letter-spacing: 0.08em;
 }
-.reading p {
+.reading-block { margin-bottom: 12px; }
+.reading-block:last-child { margin-bottom: 0; }
+.reading-block h3 {
+  margin: 0 0 4px;
+  font-size: 0.75rem;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+  font-weight: 600;
+}
+.reading-block p, .reading-block li {
   margin: 0;
   line-height: 1.65;
   font-size: 0.98rem;
 }
+.reading-block ul {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+.reading-block.one-step {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--brass-dim);
+  background: rgba(196, 165, 116, 0.08);
+}
+.reading-block.one-step h3 { color: var(--brass); }
 
 .narration {
   min-height: 3.2rem;
