@@ -30,7 +30,10 @@ class AppState:
     def __init__(self) -> None:
         self.hub = Hub()
         self.session: Session | None = None
+        self.engine = None  # play.Engine | None，占卜模式
         self.mode = "fake"
+        self.play_reader = ""
+        self.play_generation = 0
         self.turn_lock = asyncio.Lock()
 
 
@@ -93,15 +96,27 @@ def _build_fake_session(player: HubPlayer, system_prompt: str) -> Session:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    from play.web_session import build_play_engine, play_enabled
+
     system_prompt = os.getenv(
         "SYSTEM_PROMPT",
         "你是 Evanescia，语气轻松自然，用简体中文短句回复，像面对面聊天。",
     )
     player = HubPlayer(state.hub)
     use_fake = os.getenv("YAE_WEB_FAKE", "").strip().lower() in {"1", "true", "yes"}
-    if use_fake:
+
+    if play_enabled():
+        prefer_llm = not use_fake
+        state.engine, state.play_reader = await build_play_engine(prefer_llm=prefer_llm)
+        state.mode = "play"
+        print(
+            f"web server mode=play reader={state.play_reader}",
+            flush=True,
+        )
+    elif use_fake:
         state.session = _build_fake_session(player, system_prompt)
         state.mode = "fake"
+        print(f"web server mode={state.mode}", flush=True)
     else:
         try:
             state.session = await _build_live_session(player, system_prompt)
@@ -110,7 +125,7 @@ async def lifespan(_app: FastAPI):
             print(f"真实接口不可用，改用假链路: {exc}", flush=True)
             state.session = _build_fake_session(player, system_prompt)
             state.mode = "fake"
-    print(f"web server mode={state.mode}", flush=True)
+        print(f"web server mode={state.mode}", flush=True)
     yield
 
 
@@ -125,11 +140,18 @@ async def index() -> FileResponse:
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    return {"ok": True, "mode": state.mode}
+    payload: dict[str, Any] = {"ok": True, "mode": state.mode}
+    if state.mode == "play":
+        payload["play_reader"] = state.play_reader
+        if state.engine is not None:
+            payload["stage"] = state.engine.stage.value
+    return payload
 
 
 @app.post("/api/session/reset")
 async def reset_session() -> dict[str, bool]:
+    from play.web_session import build_play_engine, play_enabled
+
     session = state.session
     if session is not None:
         task = session._task
@@ -140,6 +162,16 @@ async def reset_session() -> dict[str, bool]:
             except (asyncio.CancelledError, Exception):
                 pass
         session.history.clear()
+    if play_enabled():
+        use_fake = os.getenv("YAE_WEB_FAKE", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        state.engine, state.play_reader = await build_play_engine(
+            prefer_llm=not use_fake
+        )
+        state.play_generation = 0
     return {"ok": True}
 
 
@@ -233,16 +265,55 @@ async def _stream_turn(
                 pass
 
 
+async def _stream_play_turn(request: Request, text: str) -> AsyncIterator[str]:
+    from play.web_session import turn_to_sse_events
+
+    engine = state.engine
+    if engine is None:
+        yield _sse({"type": "error", "message": "play engine not ready"})
+        return
+
+    async with state.turn_lock:
+        state.play_generation += 1
+        generation = state.play_generation
+        lines: list[str] = []
+        if not engine._started:
+            boot = await engine.start()
+            lines.extend(boot.assistant_texts)
+            turn = boot
+            if text.strip():
+                turn = await engine.handle_user(text)
+                lines.extend(turn.assistant_texts)
+        else:
+            turn = await engine.handle_user(text)
+            lines = list(turn.assistant_texts)
+        # 把本轮要说的话收成一条，方便前端一个气泡展示
+        turn.assistant_texts = [line for line in lines if line]
+
+    yield _sse({"type": "start", "generation": generation, "input": "text"})
+    if await request.is_disconnected():
+        return
+    for event in turn_to_sse_events(turn, generation=generation):
+        yield _sse(event)
+    yield _sse({"type": "done", "generation": generation})
+
+
 @app.post("/api/turns")
 async def create_turn(body: TurnBody, request: Request) -> StreamingResponse:
     text = body.text.strip()
     if not text:
         return _sse_response(iter([_sse({"type": "error", "message": "empty text"})]))
+    if state.mode == "play":
+        return _sse_response(_stream_play_turn(request, text))
     return _sse_response(_stream_turn(request, text=text, input_kind="text"))
 
 
 @app.post("/api/turns/audio")
 async def create_audio_turn(request: Request) -> StreamingResponse:
+    if state.mode == "play":
+        return _sse_response(
+            iter([_sse({"type": "error", "message": "占卜模式暂只支持文字"})])
+        )
     raw = await request.body()
     if len(raw) > 8_000_000:
         return _sse_response(iter([_sse({"type": "error", "message": "录音太大"})]))
