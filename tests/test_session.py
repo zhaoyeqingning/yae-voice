@@ -40,7 +40,12 @@ def test_new_turn_drops_audio_from_the_previous_turn():
 
 def test_finished_turn_keeps_the_reply_that_started_playback():
     async def scenario() -> None:
-        session = Session(FakeAsr("语音内容。"), FakeLlm("好。"), FakeTts(), FakePlayer())
+        session = Session(
+            FakeAsr(),
+            FakeLlm(audio_text="语音内容。\n\n好。"),
+            FakeTts(),
+            FakePlayer(),
+        )
         await session.submit_audio(b"\x00\x00")
         assert [item["text"] for item in session.history] == ["语音内容。", "好。"]
 

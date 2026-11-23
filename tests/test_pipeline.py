@@ -34,18 +34,30 @@ def test_first_piece_is_synthesized_before_model_finishes():
     asyncio.run(scenario())
 
 
-def test_audio_input_uses_the_transcript():
+def test_audio_input_goes_to_llm_without_asr():
     async def scenario() -> None:
-        llm = FakeLlm("好。")
+        llm = FakeLlm(audio_text="语音内容。\n\n好。")
+        asr = FakeAsr("不应被调用。")
+        calls = {"asr": 0}
+        original = asr.transcribe
+
+        async def guard(audio: bytes) -> str:
+            calls["asr"] += 1
+            return await original(audio)
+
+        asr.transcribe = guard  # type: ignore[method-assign]
         outcome = await run_turn(
             TurnRequest(generation=1, history=[], audio=b"\x00\x00"),
-            asr=FakeAsr("语音内容。"),
+            asr=asr,
             llm=llm,
             tts=FakeTts(),
             player=FakePlayer(),
             is_current=lambda: True,
         )
-        assert llm.seen_user == "语音内容。"
+        assert calls["asr"] == 0
+        assert llm.seen_audio == b"\x00\x00"
+        assert outcome.user_text == "语音内容。"
+        assert outcome.spoken_text == "好。"
         assert outcome.input == "audio"
 
     asyncio.run(scenario())
@@ -92,8 +104,8 @@ def test_audio_transcript_is_reported():
         seen: list[str] = []
         await run_turn(
             TurnRequest(generation=1, history=[], audio=b"\x00\x00"),
-            asr=FakeAsr("语音内容。"),
-            llm=FakeLlm("好。"),
+            asr=FakeAsr(),
+            llm=FakeLlm(audio_text="语音内容。\n\n好。"),
             tts=FakeTts(),
             player=FakePlayer(),
             is_current=lambda: True,

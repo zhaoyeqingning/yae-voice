@@ -1,4 +1,4 @@
-"""一轮对话：转写、切段、合成和播放重叠进行。"""
+"""一轮对话：切段、合成和播放重叠进行。音频直送模型，不再先做 ASR。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from chunker import Chunker
 from clock import Timing
 from ports import SAMPLE_RATE, Asr, AudioBuffer, Llm, Player, Tts
+from reply_prefix import ReplyPrefixSplitter
 
 # 字流回调：前端流式字幕用。不要在这里做慢活，否则会拖住读 LLM。
 TextDeltaHandler = Callable[[str], None | Awaitable[None]]
@@ -23,6 +24,7 @@ class TurnRequest:
     user_text: str | None = None
     audio: bytes | None = None
     system_prompt: str = ""
+    audio_sample_rate: int = 16000
 
 
 @dataclass
@@ -49,6 +51,8 @@ async def run_turn(
     on_text_delta: TextDeltaHandler | None = None,
     on_user_text: TextDeltaHandler | None = None,
 ) -> TurnOutcome:
+    # asr 保留在签名里，兼容旧 Session 构造；音频轮不再调用。
+    _ = asr
     timing = timing or Timing(started_at=time.perf_counter())
     spoken: list[str] = []
     assistant_parts: list[str] = []
@@ -76,12 +80,55 @@ async def run_turn(
         if inspect.isawaitable(result):
             await result
 
+    async def feed_reply(delta: str, chunker: Chunker) -> None:
+        assistant_parts.append(delta)
+        await emit_text(delta)
+        for piece in chunker.push(delta):
+            if timing.first_chunk_at is None:
+                timing.first_chunk_at = time.perf_counter()
+            await speak_q.put(piece)
+
     async def produce() -> None:
         nonlocal user_text
         try:
             if request.audio is not None:
-                user_text = await asr.transcribe(request.audio)
-                await emit_user(user_text)
+                # 不再 ASR：输入就绪即记听完，音频直送多模态 LLM。
+                timing.asr_done_at = time.perf_counter()
+                if not is_current():
+                    return
+                if not request.audio:
+                    print("输入为空，跳过本轮", flush=True)
+                    return
+                chunker = Chunker()
+                splitter = ReplyPrefixSplitter()
+                async for delta in llm.stream(
+                    list(request.history),
+                    "",
+                    system_prompt=request.system_prompt,
+                    user_audio=request.audio,
+                    audio_sample_rate=request.audio_sample_rate,
+                ):
+                    if not is_current():
+                        return
+                    for event in splitter.push(delta):
+                        if event.kind == "user":
+                            user_text = event.text
+                            await emit_user(user_text)
+                        else:
+                            await feed_reply(event.text, chunker)
+                if is_current():
+                    for event in splitter.finish():
+                        if event.kind == "user":
+                            user_text = event.text
+                            await emit_user(user_text)
+                        else:
+                            await feed_reply(event.text, chunker)
+                    for piece in chunker.finish():
+                        if timing.first_chunk_at is None:
+                            timing.first_chunk_at = time.perf_counter()
+                        await speak_q.put(piece)
+                return
+
             timing.asr_done_at = time.perf_counter()
             if not is_current():
                 return
@@ -96,13 +143,7 @@ async def run_turn(
             ):
                 if not is_current():
                     return
-                assistant_parts.append(delta)
-                await emit_text(delta)
-                for piece in chunker.push(delta):
-                    if timing.first_chunk_at is None:
-                        # 第一个可送 TTS 的句子
-                        timing.first_chunk_at = time.perf_counter()
-                    await speak_q.put(piece)
+                await feed_reply(delta, chunker)
             if is_current():
                 for piece in chunker.finish():
                     if timing.first_chunk_at is None:
