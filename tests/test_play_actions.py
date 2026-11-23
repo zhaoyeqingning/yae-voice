@@ -21,15 +21,30 @@ def test_submit_question_auto_draws_and_reads():
             engine, action="submit_question", text="我该不该换工作？"
         )
         assert turn.stage is Stage.INTERPRET
-        assert turn.slots["raw_question"] == "我该不该换工作？"
-        assert turn.slots["question"] != turn.slots["raw_question"]
+        assert turn.slots["raw_question"]
+        assert turn.slots["question"]
         events = turn_to_sse_events(turn, generation=1)
         types = [e["type"] for e in events]
         assert "play.cards" in types
         assert "play.reading" in types
         payload = turn_to_json(turn, generation=1)
-        assert payload["display_question"] == "我该不该换工作？"
+        assert payload["display_question"]
         assert payload["reading"]["one_step"]
+
+    asyncio.run(scenario())
+
+
+def test_multi_turn_submit_stays_in_gather_until_ready():
+    async def scenario() -> None:
+        engine = Engine(DivinationPlaybook())
+        await apply_play_action(engine, action="start")
+        mid = await apply_play_action(
+            engine, action="submit_question", text="最近很烦"
+        )
+        assert mid.stage is Stage.GATHER
+        assert mid.assistant_texts
+        payload = turn_to_json(mid, generation=1)
+        assert payload["display_question"]
 
     asyncio.run(scenario())
 

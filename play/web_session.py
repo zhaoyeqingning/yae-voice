@@ -113,12 +113,18 @@ def turn_to_json(
 ) -> dict[str, Any]:
     """仪式页用的一次性 JSON（非 SSE）。"""
     slots = turn.slots
-    display_question = slots.get("raw_question") or slots.get("question") or ""
+    display_question = (
+        (slots.get("raw_question") or "").strip()
+        or (slots.get("seed") or "").strip()
+        or (slots.get("want") or "").strip()
+        or (slots.get("question") or "").strip()
+    )
     return {
         "generation": generation,
         "stage": turn.stage.value,
         "slots": slots,
         "display_question": display_question,
+        "intake_probes": int(turn.context.get("intake_probes") or 0),
         "cards": list(turn.context.get("cards") or []),
         "proposed_question": turn.context.get("proposed_question") or "",
         "propose_reason": turn.context.get("propose_reason") or "",
@@ -171,14 +177,15 @@ async def apply_play_action(
     if action == "end":
         return await engine.handle_user("结束")
 
-    if action == "ask_again":
-        if not user:
+    if action in {"ask_again", "text"}:
+        if not user and action == "ask_again":
             return await engine.handle_user("")
         turn = await engine.handle_user(user)
-        return await _advance_through_draw(engine, turn)
-
-    if action == "text":
-        turn = await engine.handle_user(user)
+        # 收束换问会先回到 gather；把同一句再喂进采集
+        if engine.stage is Stage.GATHER and user and not (
+            (engine.slots.get("seed") or "").strip()
+        ):
+            turn = await engine.handle_user(user)
         return await _advance_through_draw(engine, turn)
 
     raise ValueError(f"未知动作: {action}")

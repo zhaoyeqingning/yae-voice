@@ -1,0 +1,52 @@
+from play.intake import (
+    MAX_INTAKE_PROBES,
+    compose_raw_question,
+    process_intake,
+    slots_complete,
+)
+
+
+def test_rich_first_utterance_ready_immediately():
+    turn = process_intake("我该不该换工作？", {}, probes_used=0)
+    assert turn.ready
+    assert turn.slot_updates["domain"] == "工作"
+    assert turn.slot_updates["raw_question"]
+    assert slots_complete({**turn.slot_updates})
+
+
+def test_multi_turn_fills_slots_then_ready():
+    slots: dict[str, str] = {}
+    t1 = process_intake("最近很烦", slots, probes_used=0)
+    assert not t1.ready
+    assert t1.probes_delta == 1
+    assert "感情" in t1.assistant_text or "工作" in t1.assistant_text
+    slots.update(t1.slot_updates)
+
+    t2 = process_intake("工作", slots, probes_used=1)
+    assert not t2.ready
+    slots.update(t2.slot_updates)
+    assert slots.get("domain") == "工作"
+
+    t3 = process_intake("在犹豫要不要跳槽，下月要答复", slots, probes_used=2)
+    slots.update(t3.slot_updates)
+    if not t3.ready:
+        assert t3.probes_delta == 1
+        t4 = process_intake("我想弄清留下和离开各要面对什么", slots, probes_used=3)
+        assert t4.ready
+        slots.update(t4.slot_updates)
+    assert slots_complete(slots)
+    assert compose_raw_question(slots)
+
+
+def test_probe_cap_forces_ready():
+    slots = {"seed": "有点乱", "domain": "自我"}
+    turn = process_intake("还是很乱", slots, probes_used=MAX_INTAKE_PROBES)
+    assert turn.ready
+    assert turn.slot_updates.get("raw_question")
+
+
+def test_ready_words_force_draw():
+    slots = {"seed": "要不要辞职", "domain": "工作", "situation": "现在很累"}
+    turn = process_intake("就这样抽吧", slots, probes_used=1)
+    assert turn.ready
+    assert "raw_question" in turn.slot_updates

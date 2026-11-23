@@ -160,7 +160,7 @@ class Engine:
         """静默改写：界面用 raw_question，解读用 question（改写结果）。"""
         if self.slots.get("question"):
             return None
-        raw = self.slots.get("raw_question", "")
+        raw = (self.slots.get("raw_question") or self.slots.get("seed") or "").strip()
         try:
             proposal = await self.coach.propose(raw)
         except ValueError as exc:
