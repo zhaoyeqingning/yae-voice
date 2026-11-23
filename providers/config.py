@@ -51,25 +51,16 @@ def load_settings(env_file: Path | None = None) -> Settings:
         xfyun_api_secret=os.getenv("XFYUN_API_SECRET", "").strip(),
         llm_base_url=os.getenv("LLM_BASE_URL", "https://api.openlux.ai/v1").strip(),
         llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
-        llm_model=model or "gpt-4o-mini",
+        llm_model=model or "gemini-3.7-flash",
         llm_enable_thinking=thinking,
         tts_model=os.getenv("TTS_MODEL", "tts-1").strip() or "tts-1",
         tts_voice=os.getenv("TTS_VOICE", "shimmer").strip() or "shimmer",
         tts_speed=_tts_speed(os.getenv("TTS_SPEED", "1.15")),
         tts_instructions=_tts_instructions(os.getenv("TTS_INSTRUCTIONS")),
     )
-    missing = [
-        name
-        for name, value in [
-            ("XFYUN_APPID", settings.xfyun_app_id),
-            ("XFYUN_API_KEY", settings.xfyun_api_key),
-            ("XFYUN_API_SECRET", settings.xfyun_api_secret),
-            ("LLM_API_KEY", settings.llm_api_key),
-        ]
-        if not value
-    ]
-    if missing:
-        raise RuntimeError(f"缺少环境变量: {', '.join(missing)}")
+    # 主链路已去掉讯飞 ASR；XFYUN_* 仅保留兼容，不再强制。
+    if not settings.llm_api_key:
+        raise RuntimeError("缺少环境变量: LLM_API_KEY")
     return settings
 
 
