@@ -272,6 +272,27 @@ body { min-height: 100dvh; }
   line-height: 1.55;
 }
 .narration #narration { color: var(--text); }
+.narration.is-probe {
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: rgba(18, 24, 33, 0.88);
+  animation: rise 0.35s ease;
+}
+.narration.is-probe #narration {
+  color: var(--text);
+  font-size: 1.05rem;
+}
+.probe-eyebrow {
+  margin: 0 0 6px !important;
+  font-size: 0.72rem;
+  letter-spacing: 0.16em;
+  color: var(--brass) !important;
+}
+.narration.is-waiting-copy #narration {
+  color: var(--brass-dim);
+  letter-spacing: 0.08em;
+}
 .hint {
   margin-top: 6px !important;
   color: var(--brass) !important;

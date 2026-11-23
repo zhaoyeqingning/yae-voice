@@ -19,6 +19,8 @@ const els = {
   readerBadge: document.getElementById("reader-badge"),
   questionLabel: document.getElementById("question-label"),
   questionPill: document.getElementById("question-pill"),
+  narrationWrap: document.getElementById("narration-wrap"),
+  probeEyebrow: document.getElementById("probe-eyebrow"),
   narration: document.getElementById("narration"),
   hint: document.getElementById("hint"),
   table: document.getElementById("table"),
@@ -95,10 +97,13 @@ function setQuestionText(text) {
   els.questionPill.textContent = q || "尚未写下问题";
 }
 
-function setNarration(lines) {
+function setNarration(lines, { probe = false, waiting = false } = {}) {
   const text = (lines || []).filter(Boolean).join("\n").trim();
   els.narration.textContent = text || "";
   els.narration.hidden = !text;
+  els.narrationWrap.classList.toggle("is-probe", Boolean(probe && text));
+  els.narrationWrap.classList.toggle("is-waiting-copy", Boolean(waiting && text));
+  els.probeEyebrow.hidden = !(probe && text);
 }
 
 function setHint(names) {
@@ -260,16 +265,19 @@ async function post(url, body) {
   return response.json();
 }
 
-/** 采集期多轮：只更新旁白与焦点，不进洗牌动画。 */
+/** 采集期多轮：请求期间给过渡；未齐槽则展示追问。 */
 async function runGatherTurn(text) {
   if (busy) return;
   setBusy(true);
+  setNarration(["片刻…"], { waiting: true });
+  setWaiting(true, "片刻…");
   try {
     const data = await post("/api/play/action", {
       action: "submit_question",
       text,
     });
     if (data.error) {
+      setWaiting(false);
       setNarration([data.error]);
       els.hint.hidden = false;
       els.hint.textContent = data.error;
@@ -285,20 +293,22 @@ async function runGatherTurn(text) {
       resetCards();
       setNarration([]);
       setWaiting(true, "洗牌中…");
-      // 本地已有结果：短示意后翻牌（请求已完成）
-      await sleep(400);
+      await sleep(450);
       setWaiting(false);
       await revealRitual(data, token);
       return;
     }
+    setWaiting(false);
     setStages(data.stage);
-    setNarration(data.assistant_texts);
+    const probing = data.stage === "gather" && (data.assistant_texts || []).length;
+    setNarration(data.assistant_texts, { probe: Boolean(probing) });
     setDock(data.stage, data.done);
     lastStage = data.stage;
     if (data.stage === "gather") {
       els.input.focus();
     }
   } catch (err) {
+    setWaiting(false);
     setNarration([`出错了：${err.message || err}`]);
   } finally {
     setBusy(false);

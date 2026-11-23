@@ -30,6 +30,7 @@ def test_rite_page_is_served(monkeypatch):
         assert "仪式" in response.text
         assert "stage-lamp" in response.text
         assert "洗牌中" in response.text
+        assert "追问" in response.text
         assert "用改写" not in response.text
 
 
