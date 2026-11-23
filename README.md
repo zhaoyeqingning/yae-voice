@@ -53,10 +53,16 @@ $env:YAE_PLAY_LLM="1"; python -m play
 仪式演示页（推荐展示）：启动后打开 http://127.0.0.1:8787/rite
 
 ```powershell
+# 离线模板演示（陪伴 + 仪式都走假链路）
 $env:YAE_WEB_FAKE="1"; python web_server.py
+
+# 陪伴仍 fake，仪式改写/解读走真实 LLM（需 .env 密钥）
+$env:YAE_WEB_FAKE="1"; $env:YAE_PLAY_LLM="1"; python web_server.py
+
+# 全真实：直接 python web_server.py
 ```
 
-路径：知情声明 → 采集原话 → **确认改写问题** → 点「抽三张」→ 四段解读（总览/逐牌/串联/一步）→ 收束 / 再来一局。  
+页眉会显示「模板」或模型名。路径：知情声明 → 写下原话（Enter 送出）→ 界面只显示原话、模型静默用改写 → 自动抽牌并逐张翻开与解读 → 收束 / 再问。  
 规格见 [docs/占卜编排规格.md](docs/占卜编排规格.md)。闲聊壳仍在 `/`。指标在 `runs/play_turns.jsonl`。
 
 推送到 GitHub 时，「提交检查」会把这次推送中的每一条提交单独检出并运行测试。
