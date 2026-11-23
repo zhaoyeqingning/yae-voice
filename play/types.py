@@ -9,6 +9,7 @@ from typing import Any
 
 class Stage(str, Enum):
     GATHER = "gather"
+    CONFIRM = "confirm"
     DRAW = "draw"
     INTERPRET = "interpret"
     CLOSE = "close"

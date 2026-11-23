@@ -5,14 +5,17 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from play.coaching import LlmCoach, QuestionCoach, TemplateCoach
 from play.engine import Engine, TurnResult
 from play.playbooks import DivinationPlaybook
 from play.reading import LlmReader, ReadingProvider, TemplateReader
+from play.types import Stage
 
 
 async def build_play_engine(*, prefer_llm: bool) -> tuple[Engine, str]:
     """返回 (engine, reader_label)。"""
     reader: ReadingProvider = TemplateReader()
+    coach: QuestionCoach = TemplateCoach()
     label = "template"
     if prefer_llm:
         try:
@@ -31,12 +34,14 @@ async def build_play_engine(*, prefer_llm: bool) -> tuple[Engine, str]:
                 enable_thinking=settings.llm_enable_thinking,
             )
             reader = LlmReader(llm)
+            coach = LlmCoach(llm)
             label = f"llm:{model}"
         except Exception as exc:
-            print(f"玩法 LLM 不可用，解读改用模板: {exc}", flush=True)
+            print(f"玩法 LLM 不可用，改写/解读改用模板: {exc}", flush=True)
             reader = TemplateReader()
+            coach = TemplateCoach()
             label = "template"
-    return Engine(DivinationPlaybook(), reader=reader), label
+    return Engine(DivinationPlaybook(), reader=reader, coach=coach), label
 
 
 def play_enabled() -> bool:
@@ -67,6 +72,15 @@ def turn_to_sse_events(turn: TurnResult, *, generation: int) -> list[dict[str, A
                 "cards": cards,
             }
         )
+    reading = turn.context.get("reading")
+    if reading:
+        events.append(
+            {
+                "type": "play.reading",
+                "generation": generation,
+                "reading": reading,
+            }
+        )
     violates = [m.name for m in turn.metrics if m.kind == "violate"]
     if violates:
         events.append(
@@ -91,6 +105,9 @@ def turn_to_json(turn: TurnResult, *, generation: int) -> dict[str, Any]:
         "stage": turn.stage.value,
         "slots": turn.slots,
         "cards": list(turn.context.get("cards") or []),
+        "proposed_question": turn.context.get("proposed_question") or "",
+        "propose_reason": turn.context.get("propose_reason") or "",
+        "reading": turn.context.get("reading"),
         "assistant_texts": list(turn.assistant_texts),
         "done": turn.done,
         "hints": [m.name for m in turn.metrics if m.kind == "violate"],
@@ -116,10 +133,19 @@ async def apply_play_action(
             return await engine.handle_user("")
         return await engine.start()
 
-    if action == "confirm_question":
+    if action in {"submit_question", "confirm_question"}:
+        # gather：提交原话进入改写；confirm：接受改写
+        if engine.stage is Stage.CONFIRM:
+            return await engine.handle_user("确认")
         if not user:
             return await engine.handle_user("")
         return await engine.handle_user(user)
+
+    if action == "accept_proposed":
+        return await engine.handle_user("确认")
+
+    if action == "use_original":
+        return await engine.handle_user("原话")
 
     if action == "draw":
         return await engine.handle_user("抽牌")

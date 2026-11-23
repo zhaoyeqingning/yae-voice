@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from play.coaching import QuestionCoach, TemplateCoach
 from play.reading import ReadingProvider, TemplateReader
 from play.tools import ToolRegistry
 from play.types import MetricEvent, Stage, ToolCall, ToolResult
@@ -53,11 +54,12 @@ class Engine:
         playbook: Playbook,
         tools: ToolRegistry | None = None,
         reader: ReadingProvider | None = None,
+        coach: QuestionCoach | None = None,
     ) -> None:
         self.playbook = playbook
         self.tools = tools or ToolRegistry()
-        # 默认模板解读，保证无密钥也能跑完一局
         self.reader: ReadingProvider = reader or TemplateReader()
+        self.coach: QuestionCoach = coach or TemplateCoach()
         self.stage = playbook.initial_stage()
         self.slots: dict[str, str] = {}
         self.context: dict[str, Any] = {}
@@ -65,7 +67,6 @@ class Engine:
         self._started = False
 
     async def start(self) -> TurnResult:
-        """开局：进入首阶段并说出主持词。"""
         if self._started:
             return self._snapshot([])
         self._started = True
@@ -117,7 +118,11 @@ class Engine:
                 stage=self.stage.value,
                 name=call.name,
                 ok=result.ok,
-                detail={"arguments": call.arguments, "output": result.output, "error": result.error},
+                detail={
+                    "arguments": call.arguments,
+                    "output": result.output,
+                    "error": result.error,
+                },
             )
             self.metrics.append(event)
             turn_metrics.append(event)
@@ -152,6 +157,35 @@ class Engine:
         )
 
     async def _lines_for_stage(self, stage: Stage) -> list[str]:
+        if stage is Stage.CONFIRM:
+            raw = self.slots.get("raw_question", "")
+            try:
+                proposal = await self.coach.propose(raw)
+            except ValueError as exc:
+                event = MetricEvent(
+                    kind="violate",
+                    stage=stage.value,
+                    name="coach_missing_raw",
+                    ok=False,
+                    detail={"error": str(exc)},
+                )
+                self.metrics.append(event)
+                return [f"还不能改写：{exc}"]
+            self.context["proposed_question"] = proposal.proposed
+            self.context["propose_reason"] = proposal.reason
+            event = MetricEvent(
+                kind="tool_call",
+                stage=stage.value,
+                name="propose_question",
+                ok=True,
+                detail={
+                    "original": proposal.original,
+                    "proposed": proposal.proposed,
+                },
+            )
+            self.metrics.append(event)
+            return list(self.playbook.on_enter(stage, self.slots, self.context))
+
         if stage is Stage.INTERPRET:
             question = self.slots.get("question", "")
             cards = list(self.context.get("cards") or [])
@@ -167,15 +201,17 @@ class Engine:
                 )
                 self.metrics.append(event)
                 return [f"还不能解读：{exc}"]
+            self.context["reading"] = reading.as_dict()
             event = MetricEvent(
                 kind="tool_call",
                 stage=stage.value,
                 name="compose_reading",
                 ok=True,
-                detail={"chars": len(reading)},
+                detail={"chars": len(reading.as_text()), "one_step": reading.one_step},
             )
             self.metrics.append(event)
-            return [reading]
+            return [reading.as_text()]
+
         return list(self.playbook.on_enter(stage, self.slots, self.context))
 
     def _emit(
