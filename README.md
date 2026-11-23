@@ -14,15 +14,15 @@ pytest -q
 
 `python main.py` 会跑一轮假对话，在终端打印计时，并把同一条记录追加到 `runs/turns.jsonl`。这个目录不提交。
 
-真实接口（讯飞 ASR/TTS + OpenLux LLM）把密钥放进本地 `.env`（参考 `.env.example`），然后：
+真实接口（OpenLux：`gemini-3.7-flash` 多模态 LLM + TTS）把密钥放进本地 `.env`（参考 `.env.example`），然后：
 
 ```shell
 python live_smoke.py --text "用一句话介绍你自己"
 ```
 
-LLM 默认 `LLM_ENABLE_THINKING=false`。可选 `--audio path.wav`（16kHz 单声道）测 ASR。
+LLM 默认 `LLM_MODEL=gemini-3.7-flash`，`LLM_ENABLE_THINKING=false`。可选 `--audio path.wav`（16kHz 单声道）把用户语音直送模型（不再走 ASR）；音频轮约定模型首行输出转写、空行后输出回复。
 
-麦克风 + 本地 VAD（Silero / WebRTC 按本机延迟自动选型，差值 ≤100ms 用 Silero）：
+麦克风（按住空格录音，松开后直送模型）：
 
 ```shell
 python scripts/bench_vad.py

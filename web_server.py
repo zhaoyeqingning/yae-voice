@@ -40,9 +40,9 @@ state = AppState()
 async def _build_live_session(player: HubPlayer, system_prompt: str) -> Session:
     from live_smoke import resolve_model
     from providers.config import load_settings
+    from providers.fake import NullAsr
     from providers.openlux_llm import OpenluxLlm
     from providers.openlux_tts import OpenluxTts
-    from providers.xfyun_asr import XfyunAsr
 
     settings = load_settings()
     model = await resolve_model(
@@ -53,11 +53,7 @@ async def _build_live_session(player: HubPlayer, system_prompt: str) -> Session:
         flush=True,
     )
     return Session(
-        XfyunAsr(
-            app_id=settings.xfyun_app_id,
-            api_key=settings.xfyun_api_key,
-            api_secret=settings.xfyun_api_secret,
-        ),
+        NullAsr(),
         OpenluxLlm(
             base_url=settings.llm_base_url,
             api_key=settings.llm_api_key,

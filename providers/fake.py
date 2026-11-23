@@ -16,6 +16,13 @@ class FakeAsr:
         return self.text
 
 
+class NullAsr:
+    """占位：Session 仍接收 Asr，但主链路不应再调用转写。"""
+
+    async def transcribe(self, audio: bytes) -> str:
+        raise RuntimeError("本链路已去掉 ASR，不应调用 transcribe")
+
+
 class FakeLlm:
     def __init__(
         self,

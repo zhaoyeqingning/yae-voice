@@ -1,4 +1,4 @@
-"""用真实 ASR/TTS/LLM 冒烟：默认文本进 LLM -> TTS；可选本地 PCM 测 ASR。"""
+"""真实 LLM/TTS 冒烟：默认文本进 LLM -> TTS；可选本地 PCM 直送多模态模型。"""
 
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ import httpx
 
 from player import FakePlayer
 from providers.config import load_settings
+from providers.fake import NullAsr
 from providers.openlux_llm import OpenluxLlm
 from providers.openlux_tts import OpenluxGeminiTts
-from providers.xfyun_asr import XfyunAsr
 from session import Session
 
 
@@ -56,11 +56,6 @@ async def run(text: str, audio_path: Path | None, out_pcm: Path | None) -> None:
     model = await resolve_model(settings.llm_base_url, settings.llm_api_key, settings.llm_model)
     print(f"LLM model={model} thinking={settings.llm_enable_thinking}")
 
-    asr = XfyunAsr(
-        app_id=settings.xfyun_app_id,
-        api_key=settings.xfyun_api_key,
-        api_secret=settings.xfyun_api_secret,
-    )
     llm = OpenluxLlm(
         base_url=settings.llm_base_url,
         api_key=settings.llm_api_key,
@@ -77,11 +72,11 @@ async def run(text: str, audio_path: Path | None, out_pcm: Path | None) -> None:
     )
     print(f"TTS model={settings.tts_model} voice={settings.tts_voice} speed={settings.tts_speed}")
     player = FakePlayer()
-    session = Session(asr, llm, tts, player, log_path=Path("runs/live_turns.jsonl"))
+    session = Session(NullAsr(), llm, tts, player, log_path=Path("runs/live_turns.jsonl"))
 
     if audio_path is not None:
         pcm = read_pcm16(audio_path)
-        print(f"ASR 输入: {audio_path} ({len(pcm)} bytes)")
+        print(f"音频直送: {audio_path} ({len(pcm)} bytes)")
         await session.submit_audio(pcm)
     else:
         print(f"用户文本: {text}")
@@ -99,7 +94,12 @@ async def run(text: str, audio_path: Path | None, out_pcm: Path | None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="真实接口冒烟")
     parser.add_argument("--text", default="用一句话介绍你自己")
-    parser.add_argument("--audio", type=Path, default=None, help="16k 单声道 wav/pcm，测 ASR")
+    parser.add_argument(
+        "--audio",
+        type=Path,
+        default=None,
+        help="16k 单声道 wav/pcm，直送多模态 LLM（不再走 ASR）",
+    )
     parser.add_argument("--out", type=Path, default=Path("runs/live_reply.pcm"))
     args = parser.parse_args()
     asyncio.run(run(args.text, args.audio, args.out))

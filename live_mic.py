@@ -1,4 +1,4 @@
-"""按住空格录音，松开后 ASR -> LLM -> TTS。按住期间不播放回复。"""
+"""按住空格录音，松开后音频直送多模态 LLM -> TTS。按住期间不播放回复。"""
 
 from __future__ import annotations
 
@@ -26,9 +26,9 @@ from audio.vad import SAMPLE_RATE
 from audio.playback import SoundDevicePlayer
 from live_smoke import resolve_model
 from providers.config import load_settings
+from providers.fake import NullAsr
 from providers.openlux_llm import OpenluxLlm
 from providers.openlux_tts import OpenluxGeminiTts
-from providers.xfyun_asr import XfyunAsr
 from session import Session
 
 # 16kHz * 16bit * 0.2s，短于这个的按键忽略
@@ -95,11 +95,6 @@ async def run_loop(*, turns: int, device: int | None, list_devices: bool) -> Non
     model = await resolve_model(settings.llm_base_url, settings.llm_api_key, settings.llm_model)
     print(f"LLM model={model} thinking={settings.llm_enable_thinking}")
 
-    asr = XfyunAsr(
-        app_id=settings.xfyun_app_id,
-        api_key=settings.xfyun_api_key,
-        api_secret=settings.xfyun_api_secret,
-    )
     llm = OpenluxLlm(
         base_url=settings.llm_base_url,
         api_key=settings.llm_api_key,
@@ -116,12 +111,14 @@ async def run_loop(*, turns: int, device: int | None, list_devices: bool) -> Non
     )
     print(f"TTS model={settings.tts_model} voice={settings.tts_voice} speed={settings.tts_speed}")
     player = SoundDevicePlayer()
-    session = Session(asr, llm, tts, player, log_path=Path("runs/live_mic_turns.jsonl"))
+    session = Session(
+        NullAsr(), llm, tts, player, log_path=Path("runs/live_mic_turns.jsonl")
+    )
     selected = prefer_headset_input(device)
     mic = Microphone(512, device=selected)
     capture_hz = pick_input_rate(selected)
     print(f"输入设备: {describe_device(selected)}")
-    print(f"采集 {capture_hz} Hz -> 重采样 {SAMPLE_RATE} Hz 送 ASR")
+    print(f"采集 {capture_hz} Hz -> 重采样 {SAMPLE_RATE} Hz 直送 LLM")
     if selected is None:
         print("提示: 若用耳机说话却没反应，先 --list-devices，再加 --device <耳机麦编号>")
     try:
@@ -131,7 +128,7 @@ async def run_loop(*, turns: int, device: int | None, list_devices: bool) -> Non
         print("请改用 MME/DirectSound 设备，例如: python -u live_mic.py --device 2")
         return
 
-    print("按住空格说话，松开后识别并回复。按住期间不播放。Ctrl+C 结束。")
+    print("按住空格说话，松开后直送模型并回复。按住期间不播放。Ctrl+C 结束。")
     done = 0
     stopping = False
     recording = False
