@@ -17,8 +17,12 @@ def test_module_entry_happy_path_matches_playbook():
         engine = Engine(DivinationPlaybook())
         await engine.start()
         await engine.handle_user("我该不该换工作？")
-        await engine.handle_user("确认")
+        await engine.handle_user("在犹豫，下月要答复")
+        if engine.stage is Stage.GATHER:
+            await engine.handle_user("我想看清留下与离开要面对什么")
+        assert engine.stage is Stage.DRAW
         await engine.handle_user("抽牌")
+        assert engine.stage is Stage.INTERPRET
         await engine.handle_user("嗯")
         done = await engine.handle_user("结束")
         assert done.stage is Stage.DONE

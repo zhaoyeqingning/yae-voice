@@ -9,7 +9,8 @@ const HINT_COPY = {
   coach_missing_raw: "还没有原话，无法成问。",
 };
 
-const WAIT_ROTATION = ["静心…", "洗牌中…", "展牌中…"];
+const WAIT_ROTATION = ["洗牌中…", "展牌中…"];
+const WAIT_ROTATE_MS = 2400;
 const FLIP_MS = 520;
 const GAP_MS = 280;
 const BLOCK_MS = 360;
@@ -77,7 +78,7 @@ function setWaiting(on, copy = "洗牌中…") {
   waitTimer = setInterval(() => {
     waitIndex = (waitIndex + 1) % WAIT_ROTATION.length;
     els.waitCopy.textContent = WAIT_ROTATION[waitIndex];
-  }, 1200);
+  }, WAIT_ROTATE_MS);
 }
 
 function setStages(current) {

@@ -9,13 +9,16 @@ from play.coaching import QuestionCoach, TemplateCoach
 from play.intake import (
     MAX_HISTORY,
     MAX_INTAKE_PROBES,
+    MIN_INTAKE_PROBES,
     IntakeGuide,
     TemplateIntakeGuide,
     compose_raw_question,
     force_ready_slots,
     is_chitchat,
     looks_like_blocked,
+    next_probe_question,
     slots_complete,
+    wants_ready,
 )
 from play.reading import ReadingProvider, TemplateReader
 from play.tools import ToolRegistry
@@ -179,7 +182,7 @@ class Engine:
         """采集主路径：IntakeGuide（LLM 或模板）+ 代码门禁。"""
         if is_chitchat(user, self.slots):
             return PlaybookDecision(
-                assistant_texts=["抽牌前我需要你的问题。今天最想问的是哪一件？"],
+                assistant_texts=["我在。今天心里挂着的，用一句话丢给我就好。"],
                 violate="gather_without_question",
             )
         blocked = looks_like_blocked(user)
@@ -210,13 +213,42 @@ class Engine:
         updates = dict(turn.slot_updates)
         merged = {**self.slots, **updates}
         ready = turn.ready
+        user_close = wants_ready(user)
+        can_finish = (
+            user_close
+            or new_probes >= MIN_INTAKE_PROBES
+            or new_probes >= MAX_INTAKE_PROBES
+        )
 
-        # 代码门禁：达上限或自称 ready 时强制齐槽
-        if ready or new_probes >= MAX_INTAKE_PROBES:
-            if not slots_complete(merged) or not (merged.get("raw_question") or "").strip():
+        # 未满最少轮次且非用户收口：压住过早 READY，继续追问
+        if (ready or new_probes >= MAX_INTAKE_PROBES) and not can_finish:
+            probe = turn.assistant_text or next_probe_question(merged)
+            if turn.probes_delta == 0:
+                new_probes = probes + 1
+                ctx["intake_probes"] = new_probes
+            if probe and (
+                not history or history[-1].get("role") != "assistant"
+            ):
+                history = (history + [{"role": "assistant", "text": probe}])[
+                    -MAX_HISTORY:
+                ]
+                ctx["intake_history"] = history
+            return PlaybookDecision(
+                assistant_texts=[probe] if probe else [],
+                slot_updates=updates,
+                context_updates=ctx,
+                violate=turn.violate,
+            )
+
+        if ready or new_probes >= MAX_INTAKE_PROBES or user_close:
+            if not slots_complete(merged) or not (
+                merged.get("raw_question") or ""
+            ).strip():
                 updates.update(force_ready_slots(merged, user))
             elif not (updates.get("raw_question") or merged.get("raw_question")):
-                updates["raw_question"] = compose_raw_question({**merged, **updates})
+                updates["raw_question"] = compose_raw_question(
+                    {**merged, **updates}
+                )
             return PlaybookDecision(
                 assistant_texts=[],
                 slot_updates=updates,

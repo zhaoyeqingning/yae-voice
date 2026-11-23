@@ -7,6 +7,7 @@ from typing import Protocol
 
 from ports import Llm
 
+MIN_INTAKE_PROBES = 2
 MAX_INTAKE_PROBES = 3
 MAX_HISTORY = 6
 
@@ -17,18 +18,21 @@ _DOMAIN_SELF = ("自己", "焦虑", "状态", "情绪", "内耗", "意义", "成
 _DOMAIN_DECISION = ("该不该", "选择", "还是", "二选一", "决定", "要不要")
 
 INTAKE_SYSTEM = (
-    "你是占卜仪式的开场问询师，用简体中文。"
-    "目标：通过多轮对话收齐领域、现状、想弄清的焦点，再允许抽牌。"
-    "每轮只问一个缺口；不要一次问两件事；不要剧透牌义；不做医疗法律结论。"
-    "用户说「就这样/抽吧」时尽量 READY=yes。"
+    "你是轻仪式感的读牌搭子，用简体中文口语聊天，有温度但不油腻、不恐吓。"
+    "目标：至少聊两轮，收齐领域、现状、真正想弄清的焦点，再允许抽牌。"
+    "每轮 SAY 用 1～2 个短句：先接住情绪或轻轻揣测一种可能的忧虑，再只追问一个缺口。"
+    "禁止问卷腔（如「请选择感情/工作/自我」）；禁止一次问两件事；禁止剧透牌义；不做医疗法律结论。"
+    "用户明确说「就这样/抽吧」时 READY=yes；否则前两轮倾向 READY=no，继续挖一层。"
     "焦点落在用户自己能看见或能做的一侧。"
+    "可写 MOOD: 一行（揣测情绪，仅自用，用户看不见）。"
     "严格按下列行输出，空槽写 - ：\n"
     "READY: yes|no\n"
     "DOMAIN: ...\n"
     "SITUATION: ...\n"
     "WANT: ...\n"
     "CONSTRAINT: ...\n"
-    "SAY: （对用户说的一句；READY=yes 时可写 -）"
+    "MOOD: ...\n"
+    "SAY: （1～2短句；READY=yes 时可写 -）"
 )
 
 
@@ -94,13 +98,18 @@ def infer_domain(text: str) -> str:
 
 
 def next_probe_question(slots: dict[str, str]) -> str:
+    seed = _get(slots, "seed")
     if not _get(slots, "domain"):
-        return "今天更想看感情、工作，还是自己这件事？"
+        return (
+            f"听起来「{seed[:16]}」在心里转了好几圈。"
+            if seed
+            else "听起来有件事在心里转了好几圈。"
+        ) + "此刻更揪你的，是感情、工作，还是对自己的状态？"
     if not _get(slots, "situation"):
-        return "目前卡在哪一步？有没有必须在某天前决定的事？"
+        return "会不会其实卡在「怕选错、又怕拖着」这种感觉里？眼下具体卡在哪一步？"
     if not _get(slots, "want"):
-        return "抽牌前，你最想弄清楚的是哪一点？"
-    return ""
+        return "抽牌前我想更贴你一点——你最想先看清的，是哪一个点？"
+    return "还有哪一块没说透？说完我们就可以洗牌了。"
 
 
 def looks_like_blocked(text: str) -> str:
@@ -108,7 +117,7 @@ def looks_like_blocked(text: str) -> str:
     legal = ("起诉", "律师", "判刑", "官司")
     lower = text.lower()
     if any(w in text for w in medical) or "diagnose" in lower:
-        return "医疗议题我帮不了判断；我们可以改问你今天能照顾自己的一小步是什么。"
+        return "这类医疗判断我帮不了；我们可以改聊你今天能照顾自己的一小步是什么。"
     if any(w in text for w in legal):
         return "法律结论不在这里给；可以说说你自己这一侧最难决定的是什么。"
     return ""
@@ -137,6 +146,16 @@ def _force_ready(merged: dict[str, str], updates: dict[str, str], text: str) -> 
     return IntakeTurn(slot_updates=updates, assistant_text="", ready=True)
 
 
+def _continue_probe(merged: dict[str, str], updates: dict[str, str]) -> IntakeTurn:
+    probe = next_probe_question(merged)
+    return IntakeTurn(
+        slot_updates=updates,
+        assistant_text=probe,
+        ready=False,
+        probes_delta=1 if probe else 0,
+    )
+
+
 def process_intake(
     user_text: str,
     slots: dict[str, str],
@@ -148,7 +167,7 @@ def process_intake(
     if not text:
         return IntakeTurn(
             slot_updates={},
-            assistant_text="我在听。先用一句话说今天想问的事。",
+            assistant_text="我在。今天心里挂着的，用一句话丢给我就好。",
             ready=False,
         )
 
@@ -208,20 +227,18 @@ def process_intake(
         merged["want"] = text
         has_want = True
 
+    if probes_used >= MAX_INTAKE_PROBES:
+        return _force_ready(merged, updates, text)
+
+    # 未满最少追问轮次：即使槽齐也继续聊一轮
+    if probes_used < MIN_INTAKE_PROBES:
+        return _continue_probe(merged, updates)
+
     if slots_complete(merged):
         updates["raw_question"] = compose_raw_question(merged)
         return IntakeTurn(slot_updates=updates, assistant_text="", ready=True)
 
-    if probes_used >= MAX_INTAKE_PROBES:
-        return _force_ready(merged, updates, text)
-
-    probe = next_probe_question(merged)
-    return IntakeTurn(
-        slot_updates=updates,
-        assistant_text=probe,
-        ready=False,
-        probes_delta=1 if probe else 0,
-    )
+    return _continue_probe(merged, updates)
 
 
 def is_chitchat(text: str, slots: dict[str, str]) -> bool:
@@ -235,7 +252,7 @@ def is_chitchat(text: str, slots: dict[str, str]) -> bool:
 
 
 def parse_intake_protocol(blob: str) -> dict[str, str]:
-    """解析 READY/DOMAIN/.../SAY 行协议。"""
+    """解析 READY/DOMAIN/.../SAY 行协议；MOOD 可解析但不展示。"""
     out: dict[str, str] = {}
     for raw in (blob or "").splitlines():
         line = raw.strip()
@@ -244,7 +261,7 @@ def parse_intake_protocol(blob: str) -> dict[str, str]:
         key, _, val = line.partition(":")
         key = key.strip().upper()
         val = val.strip()
-        if key in {"READY", "DOMAIN", "SITUATION", "WANT", "CONSTRAINT", "SAY"}:
+        if key in {"READY", "DOMAIN", "SITUATION", "WANT", "CONSTRAINT", "SAY", "MOOD"}:
             out[key] = val
     return out
 
@@ -285,16 +302,24 @@ def apply_protocol_to_turn(
     say = _dash_to_empty(parsed.get("SAY", ""))
     ready_flag = (parsed.get("READY") or "").strip().lower() in {"yes", "y", "true", "1"}
 
-    # 达上限：强制成问
     if probes_used >= MAX_INTAKE_PROBES:
         return _force_ready(merged, updates, text)
 
+    # 未满最少轮次：压住 READY
+    if probes_used < MIN_INTAKE_PROBES:
+        if not say:
+            say = next_probe_question(merged)
+        return IntakeTurn(
+            slot_updates=updates,
+            assistant_text=say,
+            ready=False,
+            probes_delta=1,
+        )
+
     if ready_flag or slots_complete(merged):
-        if slots_complete(merged) or ready_flag:
-            forced = force_ready_slots({**merged, **updates}, text)
-            updates.update(forced)
-            # 模型自称 ready 但缺槽时已由 force 补齐
-            return IntakeTurn(slot_updates=updates, assistant_text="", ready=True)
+        forced = force_ready_slots({**merged, **updates}, text)
+        updates.update(forced)
+        return IntakeTurn(slot_updates=updates, assistant_text="", ready=True)
 
     if not say:
         say = next_probe_question(merged) or "还能再具体一点吗？"
@@ -314,7 +339,7 @@ def build_intake_user_prompt(
     history: list[dict[str, str]],
 ) -> str:
     lines = [
-        f"已追问轮次：{probes_used}/{MAX_INTAKE_PROBES}",
+        f"已追问轮次：{probes_used}/{MAX_INTAKE_PROBES}（至少 {MIN_INTAKE_PROBES} 轮再成问）",
         "当前槽位：",
         f"- domain: {_get(slots, 'domain') or '-'}",
         f"- situation: {_get(slots, 'situation') or '-'}",
@@ -328,7 +353,7 @@ def build_intake_user_prompt(
             role = item.get("role", "user")
             lines.append(f"- {role}: {item.get('text', '')}")
     lines.append(f"本轮用户：{user_text.strip()}")
-    lines.append("请输出协议行。")
+    lines.append("请输出协议行；SAY 要口语、接情绪。")
     return "\n".join(lines)
 
 

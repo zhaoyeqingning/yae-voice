@@ -38,7 +38,7 @@ class DivinationPlaybook:
         if stage is Stage.GATHER:
             return [
                 DISCLAIMER,
-                "先用一句话说今天想问的事；我会再问一两句把焦点收清楚。",
+                "今天心里挂着什么，丢一句给我；我们慢慢聊到能抽牌。",
             ]
         if stage is Stage.DRAW:
             return []

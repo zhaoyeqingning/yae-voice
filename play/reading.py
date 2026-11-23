@@ -8,15 +8,15 @@ from typing import Any, Protocol
 from ports import Llm
 
 READING_SYSTEM = (
-    "你是占卜仪式的解读主持。"
-    "只能依据用户问题与给定牌面解读；禁止编造用户没说过的信息；"
-    "禁止恐吓式预言与医疗法律结论。"
+    "你是有温度的读牌搭子，用口语化简体中文。"
+    "只能依据用户问题与给定牌面；可轻轻点出牌面暗示的情绪与卡点，但禁止编造用户没说过的事实；"
+    "禁止恐吓式预言、宿命断言与医疗法律结论。"
     "严格按下面四段输出，每段一行，前缀必须保留：\n"
     "总览：...\n"
     "逐牌：第1张名=...；第2张名=...；第3张名=...\n"
     "串联：...\n"
     "一步：...\n"
-    "一步必须是今天能做的一件小事。全文简体中文。"
+    "总览与串联要生活、好懂；一步必须是今天能做的一件小事。"
 )
 
 
@@ -60,11 +60,13 @@ def template_reading(question: str, cards: list[dict[str, Any]]) -> ReadingParts
         for card in cards
     ]
     return ReadingParts(
-        overview=f"围绕「{question.strip()}」，这组牌偏澄清与推进。",
+        overview=(
+            f"关于「{question.strip()}」，这组牌像在轻轻敲你：先看清情绪，再往前挪一步。"
+        ),
         per_card=per_card,
         synthesis=(
-            f"合在一起看：先承认你在「{question.strip()}」里真正卡住的点，"
-            "再把选择收成一件可做的事。"
+            f"串起来说：你在「{question.strip()}」里可能既想动又怕动；"
+            "牌面更像提醒你先承认卡住的点，再收成一件今天就能做的小事。"
         ),
         one_step="今天写下你最怕失去与最想得到的各一件，只写三分钟。",
     )

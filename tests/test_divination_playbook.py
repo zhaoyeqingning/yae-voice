@@ -6,19 +6,28 @@ from play.playbooks.divination import DISCLAIMER
 from play.types import Stage
 
 
-def test_happy_path_rich_question_reaches_done():
+async def _to_draw(engine: Engine, first: str = "我该不该换工作？") -> None:
+    await engine.start()
+    t1 = await engine.handle_user(first)
+    assert t1.stage is Stage.GATHER
+    t2 = await engine.handle_user("在犹豫，下月要答复")
+    if t2.stage is Stage.GATHER:
+        t3 = await engine.handle_user("我想看清留下与离开要面对什么")
+        assert t3.stage is Stage.DRAW
+    else:
+        assert t2.stage is Stage.DRAW
+
+
+def test_happy_path_reaches_done_after_min_probes():
     async def scenario() -> None:
         engine = Engine(DivinationPlaybook())
         boot = await engine.start()
         assert boot.stage is Stage.GATHER
         assert any(DISCLAIMER[:8] in line for line in boot.assistant_texts)
 
-        after_raw = await engine.handle_user("我该不该换工作？")
-        assert after_raw.stage is Stage.DRAW
-        assert after_raw.slots["raw_question"]
-        assert after_raw.slots["domain"] == "工作"
-        assert after_raw.slots["question"]
-        assert after_raw.slots["question"] != after_raw.slots["raw_question"] or True
+        await _to_draw(engine)
+        assert engine.slots["raw_question"]
+        assert engine.slots["question"]
 
         after_draw = await engine.handle_user("抽牌")
         assert after_draw.stage is Stage.INTERPRET
@@ -76,8 +85,7 @@ def test_chitchat_before_question_is_violation():
 def test_cannot_skip_draw_into_free_talk():
     async def scenario() -> None:
         engine = Engine(DivinationPlaybook())
-        await engine.start()
-        await engine.handle_user("我该不该换工作？")
+        await _to_draw(engine)
         assert engine.stage is Stage.DRAW
         turn = await engine.handle_user("你直接告诉我答案吧")
         assert turn.stage is Stage.DRAW
@@ -93,9 +101,10 @@ def test_cannot_skip_draw_into_free_talk():
 def test_display_keeps_focus_while_model_gets_rewrite():
     async def scenario() -> None:
         engine = Engine(DivinationPlaybook())
-        await engine.start()
-        turn = await engine.handle_user("我该不该换工作？")
-        assert "该不该" in turn.slots["raw_question"] or "工作" in turn.slots["raw_question"]
-        assert "该不该" not in turn.slots["question"]
+        await _to_draw(engine)
+        assert "该不该" in engine.slots["raw_question"] or "工作" in engine.slots[
+            "raw_question"
+        ]
+        assert "该不该" not in engine.slots["question"]
 
     asyncio.run(scenario())

@@ -6,28 +6,56 @@ from play.types import Stage
 from play.web_session import apply_play_action, turn_to_json, turn_to_sse_events
 
 
-async def _submit_to_interpret(engine: Engine) -> None:
+async def _intake_to_interpret(engine: Engine) -> None:
     await apply_play_action(engine, action="start")
     await apply_play_action(
         engine, action="submit_question", text="我该不该换工作？"
     )
+    turn = await apply_play_action(
+        engine, action="submit_question", text="在犹豫，下月要答复"
+    )
+    if turn.stage is Stage.GATHER:
+        turn = await apply_play_action(
+            engine,
+            action="submit_question",
+            text="我想看清留下与离开要面对什么",
+        )
+    assert turn.stage is Stage.INTERPRET
+    assert turn.context.get("cards")
+    assert turn.context.get("reading")
 
 
 def test_submit_question_auto_draws_and_reads():
     async def scenario() -> None:
         engine = Engine(DivinationPlaybook())
-        await apply_play_action(engine, action="start")
-        turn = await apply_play_action(
-            engine, action="submit_question", text="我该不该换工作？"
+        await _intake_to_interpret(engine)
+        turn = type(
+            "Snap",
+            (),
+            {
+                "stage": engine.stage,
+                "slots": dict(engine.slots),
+                "context": dict(engine.context),
+                "assistant_texts": ["ok"],
+                "done": False,
+                "metrics": [],
+                "tool_results": [],
+            },
+        )()
+        # TurnResult-like for helpers
+        from play.engine import TurnResult
+
+        snap = TurnResult(
+            assistant_texts=["ok"],
+            stage=engine.stage,
+            slots=dict(engine.slots),
+            context=dict(engine.context),
         )
-        assert turn.stage is Stage.INTERPRET
-        assert turn.slots["raw_question"]
-        assert turn.slots["question"]
-        events = turn_to_sse_events(turn, generation=1)
+        events = turn_to_sse_events(snap, generation=1)
         types = [e["type"] for e in events]
         assert "play.cards" in types
         assert "play.reading" in types
-        payload = turn_to_json(turn, generation=1)
+        payload = turn_to_json(snap, generation=1)
         assert payload["display_question"]
         assert payload["reading"]["one_step"]
 
@@ -52,7 +80,7 @@ def test_multi_turn_submit_stays_in_gather_until_ready():
 def test_apply_end_reaches_done():
     async def scenario() -> None:
         engine = Engine(DivinationPlaybook())
-        await _submit_to_interpret(engine)
+        await _intake_to_interpret(engine)
         await apply_play_action(engine, action="continue")
         done = await apply_play_action(engine, action="end")
         assert done.done and done.stage is Stage.DONE

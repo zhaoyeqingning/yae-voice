@@ -14,7 +14,6 @@ def _reload_web(monkeypatch, *, play: bool = False, fake: bool = True):
         monkeypatch.delenv("YAE_WEB_PLAY", raising=False)
     if fake:
         monkeypatch.setenv("YAE_WEB_FAKE", "1")
-        # 隔离外壳残留的 YAE_PLAY_LLM，仪式测例走模板
         monkeypatch.setenv("YAE_PLAY_TEMPLATE", "1")
         monkeypatch.delenv("YAE_PLAY_LLM", raising=False)
     else:
@@ -60,10 +59,26 @@ def test_play_api_happy_path_with_buttons(monkeypatch):
         assert probe["assistant_texts"]
 
         client.post("/api/play/action", json={"action": "restart"})
-        drawn = client.post(
+        first = client.post(
             "/api/play/action",
             json={"action": "submit_question", "text": "我该不该换工作？"},
         ).json()
+        assert first["stage"] == "gather"
+
+        second = client.post(
+            "/api/play/action",
+            json={"action": "submit_question", "text": "在犹豫，下月要答复"},
+        ).json()
+        if second["stage"] == "gather":
+            drawn = client.post(
+                "/api/play/action",
+                json={
+                    "action": "submit_question",
+                    "text": "我想看清留下与离开要面对什么",
+                },
+            ).json()
+        else:
+            drawn = second
         assert drawn["stage"] == "interpret"
         assert drawn["display_question"]
         assert drawn["slots"]["raw_question"]

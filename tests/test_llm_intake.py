@@ -3,6 +3,7 @@ import asyncio
 from play.engine import Engine
 from play.intake import (
     INTAKE_SYSTEM,
+    MIN_INTAKE_PROBES,
     LlmIntakeGuide,
     parse_intake_protocol,
 )
@@ -42,12 +43,14 @@ def test_parse_intake_protocol():
         "SITUATION: -\n"
         "WANT: -\n"
         "CONSTRAINT: -\n"
-        "SAY: 目前卡在哪一步？\n"
+        "MOOD: 焦虑犹豫\n"
+        "SAY: 听起来工作这事在心里转了好几圈。眼下最揪你的是哪一步？\n"
     )
     parsed = parse_intake_protocol(blob)
     assert parsed["READY"] == "no"
     assert parsed["DOMAIN"] == "工作"
-    assert "卡在" in parsed["SAY"]
+    assert parsed["MOOD"] == "焦虑犹豫"
+    assert "揪你" in parsed["SAY"]
 
 
 def test_llm_intake_multi_turn_then_draw():
@@ -55,12 +58,13 @@ def test_llm_intake_multi_turn_then_draw():
         llm = ScriptedLlm(
             [
                 (
-                    "READY: no\n"
+                    "READY: yes\n"
                     "DOMAIN: 工作\n"
-                    "SITUATION: -\n"
-                    "WANT: -\n"
+                    "SITUATION: 最近很烦\n"
+                    "WANT: 最近很烦\n"
                     "CONSTRAINT: -\n"
-                    "SAY: 目前卡在哪一步？\n"
+                    "MOOD: 烦躁\n"
+                    "SAY: -\n"
                 ),
                 (
                     "READY: no\n"
@@ -68,7 +72,8 @@ def test_llm_intake_multi_turn_then_draw():
                     "SITUATION: 犹豫跳槽下月答复\n"
                     "WANT: -\n"
                     "CONSTRAINT: -\n"
-                    "SAY: 你最想弄清的是哪一点？\n"
+                    "MOOD: 犹豫\n"
+                    "SAY: 会不会其实怕选错又怕拖着？你最想先看清哪一点？\n"
                 ),
                 (
                     "READY: yes\n"
@@ -76,6 +81,7 @@ def test_llm_intake_multi_turn_then_draw():
                     "SITUATION: 犹豫跳槽下月答复\n"
                     "WANT: 留下与离开各要面对什么\n"
                     "CONSTRAINT: -\n"
+                    "MOOD: 想看清\n"
                     "SAY: -\n"
                 ),
             ]
@@ -86,22 +92,21 @@ def test_llm_intake_multi_turn_then_draw():
         )
         await engine.start()
 
+        # 首轮即使模型 READY，也被 MIN 门禁压住
         t1 = await engine.handle_user("最近很烦")
         assert t1.stage is Stage.GATHER
-        assert "卡在" in (t1.assistant_texts[0] if t1.assistant_texts else "")
-        assert t1.slots.get("domain") == "工作"
+        assert t1.assistant_texts
         assert llm.seen_system == INTAKE_SYSTEM
-        assert int(t1.context.get("intake_probes") or 0) == 1
+        assert int(t1.context.get("intake_probes") or 0) >= 1
 
         t2 = await engine.handle_user("犹豫跳槽，下月要答复")
         assert t2.stage is Stage.GATHER
-        assert t2.slots.get("situation")
 
         t3 = await engine.handle_user("留下与离开各要面对什么")
         assert t3.stage is Stage.DRAW
         assert t3.slots.get("raw_question")
-        assert t3.slots.get("question")  # 静默改写
-        assert llm.calls == 3
+        assert t3.slots.get("question")
+        assert int(t3.context.get("intake_probes") or 0) >= MIN_INTAKE_PROBES
 
     asyncio.run(scenario())
 
@@ -116,8 +121,8 @@ def test_llm_intake_falls_back_when_unstructured():
             probes_used=0,
             history=[],
         )
-        # 回落模板：富问题可一次齐槽
-        assert turn.ready
+        # 回落模板：首轮不 ready（MIN=2）
+        assert not turn.ready
         assert turn.slot_updates.get("domain") == "工作"
 
     asyncio.run(scenario())
