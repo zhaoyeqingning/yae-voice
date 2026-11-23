@@ -26,6 +26,11 @@ class TurnBody(BaseModel):
     text: str = Field(min_length=1)
 
 
+class PlayActionBody(BaseModel):
+    action: str = Field(min_length=1)
+    text: str = ""
+
+
 class AppState:
     def __init__(self) -> None:
         self.hub = Hub()
@@ -138,13 +143,31 @@ async def index() -> FileResponse:
     return FileResponse(FRONTEND / "index.html")
 
 
+@app.get("/rite")
+async def rite_page() -> FileResponse:
+    return FileResponse(FRONTEND / "rite" / "index.html")
+
+
+async def _ensure_play_engine() -> None:
+    """仪式页可懒加载编排核（不强制启动时就设 YAE_WEB_PLAY）。"""
+    if state.engine is not None:
+        return
+    from play.web_session import build_play_engine, prefer_llm_from_env
+
+    state.engine, state.play_reader = await build_play_engine(
+        prefer_llm=prefer_llm_from_env()
+    )
+    state.mode = "play"
+    state.play_generation = 0
+    print(f"web server mode=play reader={state.play_reader} (lazy)", flush=True)
+
+
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
     payload: dict[str, Any] = {"ok": True, "mode": state.mode}
-    if state.mode == "play":
+    if state.engine is not None:
         payload["play_reader"] = state.play_reader
-        if state.engine is not None:
-            payload["stage"] = state.engine.stage.value
+        payload["stage"] = state.engine.stage.value
     return payload
 
 
@@ -298,12 +321,79 @@ async def _stream_play_turn(request: Request, text: str) -> AsyncIterator[str]:
     yield _sse({"type": "done", "generation": generation})
 
 
+@app.post("/api/play/start")
+async def play_start() -> dict[str, Any]:
+    from play.web_session import turn_to_json
+
+    await _ensure_play_engine()
+    assert state.engine is not None
+    async with state.turn_lock:
+        # 新开局：重建引擎，避免上一局残留
+        from play.web_session import build_play_engine, prefer_llm_from_env
+
+        state.engine, state.play_reader = await build_play_engine(
+            prefer_llm=prefer_llm_from_env()
+        )
+        state.play_generation += 1
+        generation = state.play_generation
+        turn = await state.engine.start()
+    return turn_to_json(turn, generation=generation)
+
+
+@app.post("/api/play/action")
+async def play_action(body: PlayActionBody) -> dict[str, Any]:
+    from play.web_session import (
+        apply_play_action,
+        build_play_engine,
+        prefer_llm_from_env,
+        turn_to_json,
+    )
+
+    await _ensure_play_engine()
+    assert state.engine is not None
+    action = body.action.strip().lower()
+    async with state.turn_lock:
+        if action == "restart":
+            state.engine, state.play_reader = await build_play_engine(
+                prefer_llm=prefer_llm_from_env()
+            )
+            state.play_generation += 1
+            generation = state.play_generation
+            turn = await state.engine.start()
+            return turn_to_json(turn, generation=generation)
+        state.play_generation += 1
+        generation = state.play_generation
+        try:
+            turn = await apply_play_action(
+                state.engine, action=action, text=body.text
+            )
+        except ValueError as exc:
+            return {"error": str(exc), "generation": generation}
+    return turn_to_json(turn, generation=generation)
+
+
+@app.get("/api/play/state")
+async def play_state() -> dict[str, Any]:
+    await _ensure_play_engine()
+    assert state.engine is not None
+    eng = state.engine
+    return {
+        "generation": state.play_generation,
+        "stage": eng.stage.value,
+        "slots": dict(eng.slots),
+        "cards": list(eng.context.get("cards") or []),
+        "done": eng.stage.value == "done",
+        "started": eng._started,
+        "reader": state.play_reader,
+    }
+
+
 @app.post("/api/turns")
 async def create_turn(body: TurnBody, request: Request) -> StreamingResponse:
     text = body.text.strip()
     if not text:
         return _sse_response(iter([_sse({"type": "error", "message": "empty text"})]))
-    if state.mode == "play":
+    if state.mode == "play" or state.engine is not None:
         return _sse_response(_stream_play_turn(request, text))
     return _sse_response(_stream_turn(request, text=text, input_kind="text"))
 

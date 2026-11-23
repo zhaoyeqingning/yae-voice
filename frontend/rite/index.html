@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0e14" />
+    <title>仪式 · 抽牌</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/rite/styles.css?v=1" />
+  </head>
+  <body>
+    <div class="fog" aria-hidden="true"></div>
+    <div class="rite">
+      <header class="top">
+        <p class="brand">仪式</p>
+        <nav class="stages" id="stages" aria-label="仪式阶段">
+          <button type="button" class="stage-lamp" data-stage="gather" disabled>采集</button>
+          <button type="button" class="stage-lamp" data-stage="draw" disabled>抽牌</button>
+          <button type="button" class="stage-lamp" data-stage="interpret" disabled>解读</button>
+          <button type="button" class="stage-lamp" data-stage="close" disabled>收束</button>
+        </nav>
+      </header>
+
+      <section class="question-wrap">
+        <p class="question-label">你问的是</p>
+        <p class="question-pill" id="question-pill">尚未写下问题</p>
+      </section>
+
+      <section class="table" aria-label="牌阵">
+        <div class="card-slot" data-slot="1">
+          <div class="card face-down" id="card-1">
+            <div class="card-back">I</div>
+            <div class="card-front">
+              <p class="card-pos">其一</p>
+              <h3 class="card-name">—</h3>
+              <p class="card-meaning"></p>
+            </div>
+          </div>
+        </div>
+        <div class="card-slot" data-slot="2">
+          <div class="card face-down" id="card-2">
+            <div class="card-back">II</div>
+            <div class="card-front">
+              <p class="card-pos">其二</p>
+              <h3 class="card-name">—</h3>
+              <p class="card-meaning"></p>
+            </div>
+          </div>
+        </div>
+        <div class="card-slot" data-slot="3">
+          <div class="card face-down" id="card-3">
+            <div class="card-back">III</div>
+            <div class="card-front">
+              <p class="card-pos">其三</p>
+              <h3 class="card-name">—</h3>
+              <p class="card-meaning"></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="reading" id="reading" hidden>
+        <h2>解读</h2>
+        <p id="reading-text"></p>
+      </section>
+
+      <section class="narration" aria-live="polite">
+        <p id="narration">正在入场…</p>
+        <p class="hint" id="hint" hidden></p>
+      </section>
+
+      <footer class="dock" id="dock">
+        <form class="gather-form" id="gather-form">
+          <textarea
+            id="input"
+            rows="2"
+            maxlength="200"
+            placeholder="用一句话写下你想问的事"
+            aria-label="问题"
+          ></textarea>
+          <button type="submit" id="btn-confirm">确认问题</button>
+        </form>
+        <div class="actions" id="actions" hidden>
+          <button type="button" class="primary" id="btn-draw" hidden>抽三张</button>
+          <button type="button" class="primary" id="btn-continue" hidden>继续</button>
+          <button type="button" class="ghost" id="btn-end" hidden>结束本场</button>
+          <button type="button" class="ghost" id="btn-restart" hidden>再来一局</button>
+        </div>
+        <form class="ask-form" id="ask-form" hidden>
+          <input id="ask-input" maxlength="200" placeholder="换一个问题…" aria-label="新问题" />
+          <button type="submit" id="btn-ask">再问一次</button>
+        </form>
+      </footer>
+    </div>
+    <script src="/static/rite/app.js?v=1" type="module"></script>
+  </body>
+</html>
