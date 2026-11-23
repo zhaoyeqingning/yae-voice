@@ -2,12 +2,14 @@ const STAGE_ORDER = ["gather", "draw", "interpret", "close", "done"];
 
 const HINT_COPY = {
   gather_without_question: "抽牌前需要先有一个问题。",
+  gather_blocked_topic: "这个议题不适合在这里下判断。",
   interpret_before_draw: "牌阵还未打开。",
   draw_without_question: "还没有问题。",
   reading_missing_context: "牌面或问题还不全。",
   coach_missing_raw: "还没有原话，无法成问。",
 };
 
+const WAIT_ROTATION = ["静心…", "洗牌中…", "展牌中…"];
 const FLIP_MS = 520;
 const GAP_MS = 280;
 const BLOCK_MS = 360;
@@ -44,6 +46,8 @@ const els = {
 let busy = false;
 let revealToken = 0;
 let lastStage = "gather";
+let waitTimer = null;
+let waitIndex = 0;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -54,10 +58,24 @@ function setBusy(on) {
   document.body.classList.toggle("is-busy", on);
 }
 
-function setWaiting(on, copy = "成局中…") {
+function stopWaitRotation() {
+  if (waitTimer) {
+    clearInterval(waitTimer);
+    waitTimer = null;
+  }
+  waitIndex = 0;
+}
+
+function setWaiting(on, copy = "洗牌中…") {
   els.table.classList.toggle("is-waiting", on);
   els.waitVeil.hidden = !on;
-  if (on) els.waitCopy.textContent = copy;
+  stopWaitRotation();
+  if (!on) return;
+  els.waitCopy.textContent = copy;
+  waitTimer = setInterval(() => {
+    waitIndex = (waitIndex + 1) % WAIT_ROTATION.length;
+    els.waitCopy.textContent = WAIT_ROTATION[waitIndex];
+  }, 1200);
 }
 
 function setStages(current) {
@@ -122,6 +140,10 @@ function setDock(stageName, done) {
   els.actions.hidden = !(close || finished);
   els.btnEnd.hidden = !(close && !finished);
   els.btnRestart.hidden = !finished;
+
+  if (gather) {
+    els.input.placeholder = "回答或写下你想问的事（Enter 送出）";
+  }
 }
 
 function setReaderBadge(reader) {
@@ -153,7 +175,6 @@ async function revealRitual(data, token) {
     const item = cards[i];
     if (!card || !item) continue;
     card.querySelector(".card-name").textContent = item.name || "—";
-    // eslint-disable-next-line no-await-in-loop
     await sleep(40);
     card.classList.add("face-up", "is-lit");
     if (perCard[i]) {
@@ -164,7 +185,6 @@ async function revealRitual(data, token) {
       li.className = "rise-in";
       els.readingCards.appendChild(li);
     }
-    // eslint-disable-next-line no-await-in-loop
     await sleep(FLIP_MS + GAP_MS);
   }
 
@@ -199,7 +219,6 @@ async function revealRitual(data, token) {
   }
 
   if (token !== revealToken) return;
-  // 收束：静默推进，露出结束 / 再问
   const closed = await post("/api/play/action", { action: "continue" });
   if (token !== revealToken) return;
   applyMeta(closed);
@@ -215,6 +234,7 @@ function applyMeta(data) {
   const q =
     data.display_question ||
     data.slots?.raw_question ||
+    data.slots?.seed ||
     data.slots?.question ||
     "";
   if (q) setQuestionText(q);
@@ -240,6 +260,51 @@ async function post(url, body) {
   return response.json();
 }
 
+/** 采集期多轮：只更新旁白与焦点，不进洗牌动画。 */
+async function runGatherTurn(text) {
+  if (busy) return;
+  setBusy(true);
+  try {
+    const data = await post("/api/play/action", {
+      action: "submit_question",
+      text,
+    });
+    if (data.error) {
+      setNarration([data.error]);
+      els.hint.hidden = false;
+      els.hint.textContent = data.error;
+      return;
+    }
+    applyMeta(data);
+    if (data.cards?.length && data.reading) {
+      revealToken += 1;
+      const token = revealToken;
+      setStages("draw");
+      setDock("draw", false);
+      hideReading();
+      resetCards();
+      setNarration([]);
+      setWaiting(true, "洗牌中…");
+      // 本地已有结果：短示意后翻牌（请求已完成）
+      await sleep(400);
+      setWaiting(false);
+      await revealRitual(data, token);
+      return;
+    }
+    setStages(data.stage);
+    setNarration(data.assistant_texts);
+    setDock(data.stage, data.done);
+    lastStage = data.stage;
+    if (data.stage === "gather") {
+      els.input.focus();
+    }
+  } catch (err) {
+    setNarration([`出错了：${err.message || err}`]);
+  } finally {
+    setBusy(false);
+  }
+}
+
 async function runRitual(action, text) {
   if (busy) return;
   setBusy(true);
@@ -252,7 +317,7 @@ async function runRitual(action, text) {
   hideReading();
   resetCards();
   setNarration([]);
-  setWaiting(true, action === "ask_again" ? "重新成局…" : "成局中…");
+  setWaiting(true, action === "ask_again" ? "重新洗牌…" : "洗牌中…");
 
   try {
     const data = await post("/api/play/action", { action, text });
@@ -265,8 +330,17 @@ async function runRitual(action, text) {
       return;
     }
     applyMeta(data);
-    setWaiting(false);
 
+    if (data.stage === "gather") {
+      setWaiting(false);
+      setStages("gather");
+      setNarration(data.assistant_texts);
+      setDock("gather", false);
+      lastStage = "gather";
+      return;
+    }
+
+    setWaiting(false);
     if (data.cards?.length && data.reading) {
       await revealRitual(data, token);
     } else {
@@ -299,6 +373,13 @@ function submitGather() {
   const text = els.input.value.trim();
   if (!text) return;
   els.input.value = "";
+  if (lastStage === "gather") {
+    // 乐观展示用户原话/焦点
+    const pill = els.questionPill.textContent;
+    if (!pill || pill === "尚未写下问题") setQuestionText(text);
+    runGatherTurn(text);
+    return;
+  }
   runRitual("submit_question", text);
 }
 
