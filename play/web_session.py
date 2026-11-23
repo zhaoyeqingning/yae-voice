@@ -1,4 +1,4 @@
-"""把占卜 Engine 接到网页 SSE。"""
+"""把占卜 Engine 接到网页：SSE 事件与按钮动作。"""
 
 from __future__ import annotations
 
@@ -43,6 +43,11 @@ def play_enabled() -> bool:
     return os.getenv("YAE_WEB_PLAY", "").strip().lower() in {"1", "true", "yes"}
 
 
+def prefer_llm_from_env() -> bool:
+    use_fake = os.getenv("YAE_WEB_FAKE", "").strip().lower() in {"1", "true", "yes"}
+    return not use_fake
+
+
 def turn_to_sse_events(turn: TurnResult, *, generation: int) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = [
         {
@@ -53,9 +58,84 @@ def turn_to_sse_events(turn: TurnResult, *, generation: int) -> list[dict[str, A
             "done": turn.done,
         }
     ]
+    cards = turn.context.get("cards") or []
+    if cards:
+        events.append(
+            {
+                "type": "play.cards",
+                "generation": generation,
+                "cards": cards,
+            }
+        )
+    violates = [m.name for m in turn.metrics if m.kind == "violate"]
+    if violates:
+        events.append(
+            {
+                "type": "play.hint",
+                "generation": generation,
+                "hint": violates[-1],
+            }
+        )
     text = "\n".join(line for line in turn.assistant_texts if line).strip()
     if text:
         events.append(
             {"type": "text.delta", "generation": generation, "delta": text}
         )
     return events
+
+
+def turn_to_json(turn: TurnResult, *, generation: int) -> dict[str, Any]:
+    """仪式页用的一次性 JSON（非 SSE）。"""
+    return {
+        "generation": generation,
+        "stage": turn.stage.value,
+        "slots": turn.slots,
+        "cards": list(turn.context.get("cards") or []),
+        "assistant_texts": list(turn.assistant_texts),
+        "done": turn.done,
+        "hints": [m.name for m in turn.metrics if m.kind == "violate"],
+        "metrics": [
+            {"kind": m.kind, "stage": m.stage, "name": m.name, "ok": m.ok}
+            for m in turn.metrics
+        ],
+    }
+
+
+async def apply_play_action(
+    engine: Engine,
+    *,
+    action: str,
+    text: str = "",
+) -> TurnResult:
+    """把仪式页按钮映射到编排核。"""
+    action = (action or "").strip().lower()
+    user = (text or "").strip()
+
+    if action == "start":
+        if engine._started:
+            return await engine.handle_user("")
+        return await engine.start()
+
+    if action == "confirm_question":
+        if not user:
+            return await engine.handle_user("")
+        return await engine.handle_user(user)
+
+    if action == "draw":
+        return await engine.handle_user("抽牌")
+
+    if action == "continue":
+        return await engine.handle_user("继续")
+
+    if action == "end":
+        return await engine.handle_user("结束")
+
+    if action == "ask_again":
+        if not user:
+            return await engine.handle_user("")
+        return await engine.handle_user(user)
+
+    if action == "text":
+        return await engine.handle_user(user)
+
+    raise ValueError(f"未知动作: {action}")

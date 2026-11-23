@@ -25,14 +25,14 @@ class DivinationPlaybook:
         if stage is Stage.DRAW:
             question = slots.get("question", "")
             return [
-                f"好，我们围绕「{question}」抽三张。准备好了就说「抽牌」。",
+                f"好，我们围绕「{question}」抽三张。准备好了就点「抽三张」。",
             ]
         if stage is Stage.INTERPRET:
             # 解读正文由 Engine.reader 生成，playbook 只负责阶段词。
             return []
         if stage is Stage.CLOSE:
             return [
-                "这一签先收到这里。想结束就说「结束」，想再问一件事也可以直接说。",
+                "这一签先收到这里。可以「结束本场」，或输入新问题再问一次。",
             ]
         return []
 
@@ -92,7 +92,7 @@ class DivinationPlaybook:
         if user_text and not _wants_draw(user_text):
             return PlaybookDecision(
                 assistant_texts=[
-                    "抽牌前我先不解读。准备好了就说「抽牌」。",
+                    "抽牌前我先不解读。准备好了就点「抽三张」。",
                 ],
                 violate="interpret_before_draw",
             )
