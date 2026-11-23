@@ -156,34 +156,52 @@ class Engine:
             done=self.stage is Stage.DONE,
         )
 
-    async def _lines_for_stage(self, stage: Stage) -> list[str]:
-        if stage is Stage.CONFIRM:
-            raw = self.slots.get("raw_question", "")
-            try:
-                proposal = await self.coach.propose(raw)
-            except ValueError as exc:
-                event = MetricEvent(
-                    kind="violate",
-                    stage=stage.value,
-                    name="coach_missing_raw",
-                    ok=False,
-                    detail={"error": str(exc)},
-                )
-                self.metrics.append(event)
-                return [f"还不能改写：{exc}"]
-            self.context["proposed_question"] = proposal.proposed
-            self.context["propose_reason"] = proposal.reason
+    async def _ensure_model_question(self, stage: Stage) -> str | None:
+        """静默改写：界面用 raw_question，解读用 question（改写结果）。"""
+        if self.slots.get("question"):
+            return None
+        raw = self.slots.get("raw_question", "")
+        try:
+            proposal = await self.coach.propose(raw)
+        except ValueError as exc:
             event = MetricEvent(
-                kind="tool_call",
+                kind="violate",
                 stage=stage.value,
-                name="propose_question",
-                ok=True,
-                detail={
-                    "original": proposal.original,
-                    "proposed": proposal.proposed,
-                },
+                name="coach_missing_raw",
+                ok=False,
+                detail={"error": str(exc)},
             )
             self.metrics.append(event)
+            return f"还不能成问：{exc}"
+        self.context["proposed_question"] = proposal.proposed
+        self.context["propose_reason"] = proposal.reason
+        self.slots["question"] = proposal.proposed
+        event = MetricEvent(
+            kind="tool_call",
+            stage=stage.value,
+            name="propose_question",
+            ok=True,
+            detail={
+                "original": proposal.original,
+                "proposed": proposal.proposed,
+            },
+        )
+        self.metrics.append(event)
+        fill = MetricEvent(
+            kind="slot_fill",
+            stage=stage.value,
+            name="question",
+            ok=True,
+            detail={"value": proposal.proposed, "source": "coach"},
+        )
+        self.metrics.append(fill)
+        return None
+
+    async def _lines_for_stage(self, stage: Stage) -> list[str]:
+        if stage is Stage.DRAW:
+            err = await self._ensure_model_question(stage)
+            if err:
+                return [err]
             return list(self.playbook.on_enter(stage, self.slots, self.context))
 
         if stage is Stage.INTERPRET:

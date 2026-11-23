@@ -49,6 +49,16 @@ def play_enabled() -> bool:
 
 
 def prefer_llm_from_env() -> bool:
+    """仪式改写/解读是否优先走 LLM。
+
+    - ``YAE_PLAY_TEMPLATE=1``：强制模板（测试/离线）
+    - ``YAE_PLAY_LLM=1``：即使 ``YAE_WEB_FAKE=1`` 也尝试 LLM
+    - 默认：非 fake 时尝试 LLM（失败由 build_play_engine 回落模板）
+    """
+    if os.getenv("YAE_PLAY_TEMPLATE", "").strip().lower() in {"1", "true", "yes"}:
+        return False
+    if os.getenv("YAE_PLAY_LLM", "").strip().lower() in {"1", "true", "yes"}:
+        return True
     use_fake = os.getenv("YAE_WEB_FAKE", "").strip().lower() in {"1", "true", "yes"}
     return not use_fake
 
@@ -98,24 +108,37 @@ def turn_to_sse_events(turn: TurnResult, *, generation: int) -> list[dict[str, A
     return events
 
 
-def turn_to_json(turn: TurnResult, *, generation: int) -> dict[str, Any]:
+def turn_to_json(
+    turn: TurnResult, *, generation: int, reader: str = ""
+) -> dict[str, Any]:
     """仪式页用的一次性 JSON（非 SSE）。"""
+    slots = turn.slots
+    display_question = slots.get("raw_question") or slots.get("question") or ""
     return {
         "generation": generation,
         "stage": turn.stage.value,
-        "slots": turn.slots,
+        "slots": slots,
+        "display_question": display_question,
         "cards": list(turn.context.get("cards") or []),
         "proposed_question": turn.context.get("proposed_question") or "",
         "propose_reason": turn.context.get("propose_reason") or "",
         "reading": turn.context.get("reading"),
         "assistant_texts": list(turn.assistant_texts),
         "done": turn.done,
+        "reader": reader,
         "hints": [m.name for m in turn.metrics if m.kind == "violate"],
         "metrics": [
             {"kind": m.kind, "stage": m.stage, "name": m.name, "ok": m.ok}
             for m in turn.metrics
         ],
     }
+
+
+async def _advance_through_draw(engine: Engine, turn: TurnResult) -> TurnResult:
+    """提交问题或换问后：若已在抽牌位则自动翻牌进入解读。"""
+    if engine.stage is Stage.DRAW and not (engine.context.get("cards") or []):
+        return await engine.handle_user("抽牌")
+    return turn
 
 
 async def apply_play_action(
@@ -133,19 +156,11 @@ async def apply_play_action(
             return await engine.handle_user("")
         return await engine.start()
 
-    if action in {"submit_question", "confirm_question"}:
-        # gather：提交原话进入改写；confirm：接受改写
-        if engine.stage is Stage.CONFIRM:
-            return await engine.handle_user("确认")
+    if action == "submit_question":
         if not user:
             return await engine.handle_user("")
-        return await engine.handle_user(user)
-
-    if action == "accept_proposed":
-        return await engine.handle_user("确认")
-
-    if action == "use_original":
-        return await engine.handle_user("原话")
+        turn = await engine.handle_user(user)
+        return await _advance_through_draw(engine, turn)
 
     if action == "draw":
         return await engine.handle_user("抽牌")
@@ -159,9 +174,11 @@ async def apply_play_action(
     if action == "ask_again":
         if not user:
             return await engine.handle_user("")
-        return await engine.handle_user(user)
+        turn = await engine.handle_user(user)
+        return await _advance_through_draw(engine, turn)
 
     if action == "text":
-        return await engine.handle_user(user)
+        turn = await engine.handle_user(user)
+        return await _advance_through_draw(engine, turn)
 
     raise ValueError(f"未知动作: {action}")
