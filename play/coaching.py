@@ -6,14 +6,14 @@ import re
 from dataclasses import dataclass
 from typing import Protocol
 
+from play.voice import VOICE_RULES
 from ports import Llm
 
 COACH_SYSTEM = (
-    "你是读牌前的提问搭子，用生活化中文。"
-    "把用户原话收成一句适合抽牌的开放问：落在TA能看见或能做的一侧，"
-    "避免是非审判、偷窥他人隐私、医疗法律结论。"
-    "只输出两行：第一行改写后的问题（口语、好懂）；第二行不超过20字的改写理由。"
-    "不要编号，不要引号外的解释。"
+    "把原话收成一句能拿去抽牌的问法，简体中文，像随口说的。"
+    + VOICE_RULES
+    + "落在对方自己能看见或能做的一侧。不做是非审判，不窥探别人隐私，不下医疗法律结论。"
+    "只输出两行：第一行问题；第二行不超过20字的理由。不要编号。"
 )
 
 

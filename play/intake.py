@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from play.voice import VOICE_RULES
 from ports import Llm
 
 MIN_INTAKE_PROBES = 2
@@ -18,21 +19,21 @@ _DOMAIN_SELF = ("自己", "焦虑", "状态", "情绪", "内耗", "意义", "成
 _DOMAIN_DECISION = ("该不该", "选择", "还是", "二选一", "决定", "要不要")
 
 INTAKE_SYSTEM = (
-    "你是轻仪式感的读牌搭子，用简体中文口语聊天，有温度但不油腻、不恐吓。"
-    "目标：至少聊两轮，收齐领域、现状、真正想弄清的焦点，再允许抽牌。"
-    "每轮 SAY 用 1～2 个短句：先接住情绪或轻轻揣测一种可能的忧虑，再只追问一个缺口。"
-    "禁止问卷腔（如「请选择感情/工作/自我」）；禁止一次问两件事；禁止剧透牌义；不做医疗法律结论。"
-    "用户明确说「就这样/抽吧」时 READY=yes；否则前两轮倾向 READY=no，继续挖一层。"
-    "焦点落在用户自己能看见或能做的一侧。"
-    "可写 MOOD: 一行（揣测情绪，仅自用，用户看不见）。"
-    "严格按下列行输出，空槽写 - ：\n"
+    "你在给熟人看牌，开场闲聊，简体中文。"
+    + VOICE_RULES
+    + "至少聊两轮，摸清领域、现状、真正想问的那一点，再抽牌。"
+    "SAY 只写给对方听的话：一两句，先接住刚说的，再只问一个缺口。不要菜单式选择题。"
+    "一次别问两件。不剧透牌。不做医疗法律结论。焦点在对方自己能做的一侧。"
+    "对方说就这样或抽吧时 READY=yes；否则前两轮 READY=no。"
+    "MOOD 一行只给自己看，不上屏。"
+    "严格按行输出，空着写 - ：\n"
     "READY: yes|no\n"
     "DOMAIN: ...\n"
     "SITUATION: ...\n"
     "WANT: ...\n"
     "CONSTRAINT: ...\n"
     "MOOD: ...\n"
-    "SAY: （1～2短句；READY=yes 时可写 -）"
+    "SAY: （READY=yes 时可写 -）"
 )
 
 
@@ -97,19 +98,31 @@ def infer_domain(text: str) -> str:
     return ""
 
 
-def next_probe_question(slots: dict[str, str]) -> str:
-    seed = _get(slots, "seed")
+# 槽齐后的强制确认轮：轮换，避免连打同一句「还有一句…」
+_CONFIRM_PROBES = (
+    "就按这句成问，可以抽了吗？",
+    "还想补一句，还是够了？",
+    "先这样抽，还是再补一句？",
+)
+
+
+def next_probe_question(
+    slots: dict[str, str],
+    *,
+    probes_used: int = 0,
+    last_assistant: str = "",
+) -> str:
     if not _get(slots, "domain"):
-        return (
-            f"听起来「{seed[:16]}」在心里转了好几圈。"
-            if seed
-            else "听起来有件事在心里转了好几圈。"
-        ) + "此刻更揪你的，是感情、工作，还是对自己的状态？"
+        return "这事更偏感情，还是工作，还是你自己的状态？"
     if not _get(slots, "situation"):
-        return "会不会其实卡在「怕选错、又怕拖着」这种感觉里？眼下具体卡在哪一步？"
+        return "眼下具体卡在哪？"
     if not _get(slots, "want"):
-        return "抽牌前我想更贴你一点——你最想先看清的，是哪一个点？"
-    return "还有哪一块没说透？说完我们就可以洗牌了。"
+        return "你最想先看清的是哪一点？"
+    pick = _CONFIRM_PROBES[probes_used % len(_CONFIRM_PROBES)]
+    last = (last_assistant or "").strip()
+    if last and pick == last:
+        pick = _CONFIRM_PROBES[(probes_used + 1) % len(_CONFIRM_PROBES)]
+    return pick
 
 
 def looks_like_blocked(text: str) -> str:
@@ -117,9 +130,9 @@ def looks_like_blocked(text: str) -> str:
     legal = ("起诉", "律师", "判刑", "官司")
     lower = text.lower()
     if any(w in text for w in medical) or "diagnose" in lower:
-        return "这类医疗判断我帮不了；我们可以改聊你今天能照顾自己的一小步是什么。"
+        return "这一点我陪不太动；我们改聊你今天能照顾自己的一小步，好吗？"
     if any(w in text for w in legal):
-        return "法律结论不在这里给；可以说说你自己这一侧最难决定的是什么。"
+        return "这个结论我不适合给；说说你自己这一侧最难决定的是什么吧。"
     return ""
 
 
@@ -146,8 +159,13 @@ def _force_ready(merged: dict[str, str], updates: dict[str, str], text: str) -> 
     return IntakeTurn(slot_updates=updates, assistant_text="", ready=True)
 
 
-def _continue_probe(merged: dict[str, str], updates: dict[str, str]) -> IntakeTurn:
-    probe = next_probe_question(merged)
+def _continue_probe(
+    merged: dict[str, str],
+    updates: dict[str, str],
+    *,
+    probes_used: int = 0,
+) -> IntakeTurn:
+    probe = next_probe_question(merged, probes_used=probes_used)
     return IntakeTurn(
         slot_updates=updates,
         assistant_text=probe,
@@ -232,13 +250,13 @@ def process_intake(
 
     # 未满最少追问轮次：即使槽齐也继续聊一轮
     if probes_used < MIN_INTAKE_PROBES:
-        return _continue_probe(merged, updates)
+        return _continue_probe(merged, updates, probes_used=probes_used)
 
     if slots_complete(merged):
         updates["raw_question"] = compose_raw_question(merged)
         return IntakeTurn(slot_updates=updates, assistant_text="", ready=True)
 
-    return _continue_probe(merged, updates)
+    return _continue_probe(merged, updates, probes_used=probes_used)
 
 
 def is_chitchat(text: str, slots: dict[str, str]) -> bool:
@@ -308,7 +326,16 @@ def apply_protocol_to_turn(
     # 未满最少轮次：压住 READY
     if probes_used < MIN_INTAKE_PROBES:
         if not say:
-            say = next_probe_question(merged)
+            say = next_probe_question(merged, probes_used=probes_used)
+        elif slots_complete(merged):
+            # 槽齐仍被强制追问时，禁止与确认池撞成连打同一句
+            confirm = next_probe_question(merged, probes_used=probes_used, last_assistant=say)
+            if say.strip() == confirm.strip() or say.strip() in {
+                "还有一句没说完的吗？",
+                "还有一句想补上的吗？",
+                "还有一个画面没说完吗？",
+            }:
+                say = confirm
         return IntakeTurn(
             slot_updates=updates,
             assistant_text=say,
@@ -322,7 +349,7 @@ def apply_protocol_to_turn(
         return IntakeTurn(slot_updates=updates, assistant_text="", ready=True)
 
     if not say:
-        say = next_probe_question(merged) or "还能再具体一点吗？"
+        say = next_probe_question(merged, probes_used=probes_used) or "还能再具体一点吗？"
     return IntakeTurn(
         slot_updates=updates,
         assistant_text=say,
@@ -371,8 +398,9 @@ class TemplateIntakeGuide:
 
 
 class LlmIntakeGuide:
-    def __init__(self, llm: Llm) -> None:
+    def __init__(self, llm: Llm, system_prompt: str | None = None) -> None:
         self.llm = llm
+        self.system_prompt = system_prompt or INTAKE_SYSTEM
         self._fallback = TemplateIntakeGuide()
 
     async def turn(
@@ -404,7 +432,7 @@ class LlmIntakeGuide:
             async for delta in self.llm.stream(
                 [],
                 prompt,
-                system_prompt=INTAKE_SYSTEM,
+                system_prompt=self.system_prompt,
             ):
                 parts.append(delta)
         except Exception:

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -29,6 +29,21 @@ class TurnBody(BaseModel):
 class PlayActionBody(BaseModel):
     action: str = Field(min_length=1)
     text: str = ""
+    play: str = ""
+    positions: list[int] = Field(default_factory=list)
+    seed: int | None = None
+
+
+class PlayTtsBody(BaseModel):
+    text: str = Field(min_length=1)
+    play: str = ""
+
+
+class PlayEventBody(BaseModel):
+    name: str = Field(min_length=1)
+    detail: dict[str, Any] = Field(default_factory=dict)
+    play: str = ""
+    stage: str = ""
 
 
 class AppState:
@@ -38,6 +53,7 @@ class AppState:
         self.engine = None  # play.Engine | None，占卜模式
         self.mode = "fake"
         self.play_reader = ""
+        self.play_id = "tarot"
         self.play_generation = 0
         self.turn_lock = asyncio.Lock()
 
@@ -155,7 +171,8 @@ async def _ensure_play_engine() -> None:
     from play.web_session import build_play_engine, prefer_llm_from_env
 
     state.engine, state.play_reader = await build_play_engine(
-        prefer_llm=prefer_llm_from_env()
+        prefer_llm=prefer_llm_from_env(),
+        play=state.play_id or "tarot",
     )
     state.mode = "play"
     state.play_generation = 0
@@ -321,25 +338,43 @@ async def _stream_play_turn(request: Request, text: str) -> AsyncIterator[str]:
     yield _sse({"type": "done", "generation": generation})
 
 
+def _resolve_seed(raw: int | None = None, query: str = "") -> int | None:
+    if raw is not None:
+        return int(raw)
+    text = (query or "").strip()
+    if text:
+        try:
+            return int(text)
+        except ValueError:
+            return None
+    env = os.getenv("YAE_PLAY_SEED", "").strip()
+    if not env:
+        return None
+    try:
+        return int(env)
+    except ValueError:
+        return None
+
+
 @app.post("/api/play/start")
-async def play_start() -> dict[str, Any]:
-    from play.web_session import turn_to_json
+async def play_start(play: str = "", seed: str = "") -> dict[str, Any]:
+    from play.web_session import build_play_engine, prefer_llm_from_env, turn_to_json
 
-    await _ensure_play_engine()
-    assert state.engine is not None
+    chosen = (play or "tarot").strip() or "tarot"
+    state.play_id = chosen
+    demo_seed = _resolve_seed(query=seed)
     async with state.turn_lock:
-        # 新开局：重建引擎，避免上一局残留
-        from play.web_session import build_play_engine, prefer_llm_from_env
-
         state.engine, state.play_reader = await build_play_engine(
-            prefer_llm=prefer_llm_from_env()
+            prefer_llm=prefer_llm_from_env(),
+            play=chosen,
+            seed=demo_seed,
         )
+        state.mode = "play"
         state.play_generation += 1
         generation = state.play_generation
+        assert state.engine is not None
         turn = await state.engine.start()
-    return turn_to_json(
-        turn, generation=generation, reader=state.play_reader
-    )
+    return turn_to_json(turn, generation=generation, reader=state.play_reader)
 
 
 @app.post("/api/play/action")
@@ -356,8 +391,12 @@ async def play_action(body: PlayActionBody) -> dict[str, Any]:
     action = body.action.strip().lower()
     async with state.turn_lock:
         if action == "restart":
+            chosen = (body.play or state.play_id or "tarot").strip() or "tarot"
+            state.play_id = chosen
             state.engine, state.play_reader = await build_play_engine(
-                prefer_llm=prefer_llm_from_env()
+                prefer_llm=prefer_llm_from_env(),
+                play=chosen,
+                seed=_resolve_seed(body.seed),
             )
             state.play_generation += 1
             generation = state.play_generation
@@ -369,33 +408,100 @@ async def play_action(body: PlayActionBody) -> dict[str, Any]:
         generation = state.play_generation
         try:
             turn = await apply_play_action(
-                state.engine, action=action, text=body.text
+                state.engine,
+                action=action,
+                text=body.text,
+                positions=list(body.positions),
             )
         except ValueError as exc:
-            return {
-                "error": str(exc),
-                "generation": generation,
-                "reader": state.play_reader,
-            }
-    return turn_to_json(
-        turn, generation=generation, reader=state.play_reader
-    )
+            snap = turn_to_json(
+                state.engine._snapshot([str(exc)]),
+                generation=generation,
+                reader=state.play_reader,
+            )
+            snap["error"] = str(exc)
+            snap["recoverable"] = True
+            return snap
+        except Exception as exc:  # noqa: BLE001 — 把现场快照带回前端，避免丢局
+            snap = turn_to_json(
+                state.engine._snapshot([f"这一步没完成：{exc}"]),
+                generation=generation,
+                reader=state.play_reader,
+            )
+            snap["error"] = f"这一步没完成：{exc}"
+            snap["recoverable"] = True
+            return snap
+        return turn_to_json(
+            turn, generation=generation, reader=state.play_reader
+        )
 
 
 @app.get("/api/play/state")
 async def play_state() -> dict[str, Any]:
+    from play.web_session import turn_to_json
+
     await _ensure_play_engine()
     assert state.engine is not None
-    eng = state.engine
-    return {
-        "generation": state.play_generation,
-        "stage": eng.stage.value,
-        "slots": dict(eng.slots),
-        "cards": list(eng.context.get("cards") or []),
-        "done": eng.stage.value == "done",
-        "started": eng._started,
-        "reader": state.play_reader,
+    return turn_to_json(
+        state.engine._snapshot([]),
+        generation=state.play_generation,
+        reader=state.play_reader,
+    )
+
+
+@app.post("/api/play/audio")
+async def play_audio(request: Request) -> JSONResponse:
+    """麦克风 wav → 转写（优先 OpenLux 音频直送）。前端可直送问询。"""
+    from play.speech import AsrUnavailable, transcribe_pcm
+
+    raw = await request.body()
+    if len(raw) > 8_000_000:
+        return JSONResponse({"error": "录音太大"}, status_code=400)
+    try:
+        pcm = pcm16_from_wav(raw)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    try:
+        transcript, asr_ms = await transcribe_pcm(pcm)
+    except AsrUnavailable as exc:
+        return JSONResponse({"error": str(exc), "asr_ms": 0}, status_code=503)
+    except Exception as exc:
+        return JSONResponse({"error": f"转写失败：{exc}"}, status_code=502)
+    if not transcript:
+        return JSONResponse({"error": "没有听清", "asr_ms": asr_ms}, status_code=400)
+    return JSONResponse({"transcript": transcript, "asr_ms": asr_ms})
+
+
+@app.post("/api/play/tts")
+async def play_tts(body: PlayTtsBody) -> JSONResponse:
+    """问询朗读单独请求，不堵状态机。"""
+    from play.speech import synthesize_lines
+
+    _ = body.play
+    audio, elapsed = await synthesize_lines([body.text])
+    if not audio:
+        return JSONResponse({"error": "朗读失败"}, status_code=502)
+    return JSONResponse({"tts_b64": audio, "tts_ms": elapsed})
+
+
+@app.post("/api/play/event")
+async def play_event(body: PlayEventBody) -> dict[str, bool]:
+    """前端漏斗事件，追加到 runs/play_turns.jsonl。"""
+    import json
+    from pathlib import Path
+
+    path = ROOT / "runs" / "play_turns.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "kind": "client_event",
+        "name": body.name,
+        "detail": body.detail,
+        "play": body.play or state.play_id,
+        "stage": body.stage,
     }
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return {"ok": True}
 
 
 @app.post("/api/turns")

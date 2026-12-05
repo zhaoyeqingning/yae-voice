@@ -50,9 +50,12 @@ PowerShell 下开真实 LLM 解读：
 $env:YAE_PLAY_LLM="1"; python -m play
 ```
 
-仪式演示页（推荐展示）：启动后打开 http://127.0.0.1:8787/rite
+仪式演示页（推荐展示）：**无独立安装包**，源码安装后启动即可。
 
 ```powershell
+cd voice-proto
+python -m pip install -r requirements-dev.txt
+
 # 离线模板演示（陪伴 + 仪式都走假链路）
 $env:YAE_WEB_FAKE="1"; python web_server.py
 
@@ -62,7 +65,12 @@ $env:YAE_WEB_FAKE="1"; $env:YAE_PLAY_LLM="1"; python web_server.py
 # 全真实：直接 python web_server.py
 ```
 
-页眉会显示「模板」或模型名。路径：知情声明 → **LLM 多轮口语问询**（至少两轮，接情绪再追问；无密钥时模板回落）→ 界面只显示焦点句、模型静默用改写 → 洗牌/展牌等待 → 自动逐张翻开与解读 → 收束 / 再问。  
-规格见 [docs/占卜编排规格.md](docs/占卜编排规格.md)。闲聊壳仍在 `/`。指标在 `runs/play_turns.jsonl`。
+浏览器打开 http://127.0.0.1:8787/rite 。改后端解读 / 问询后需**重启** `web_server.py` 才会生效（前端静态带 `?v=` 可热刷）。
+
+常用环境变量：`YAE_WEB_FAKE`、`YAE_PLAY_LLM`、`YAE_PLAY_TEMPLATE`、`YAE_PLAY_SEED`、`YAE_RITE_ASR_TEXT`（假链路注入转写）、`YAE_WEB_HOST` / `YAE_WEB_PORT`。
+
+路径：知情声明 → **多轮口语问询**（至少两轮；可打字或点麦克风；无 ASR 密钥时请打字）→ 摊开自选 → 逐张解读（点「听完了」再收束）→ 再问 / 结束。顶栏可切塔罗 / 求签 / 梦境。演示复现可用 `?seed=7`。
+
+**改编新主题**：见 [docs/占卜编排规格.md](docs/占卜编排规格.md)「主题扩展检查表」——改 `play/themes.py`，再补前端 chip / `LEAD` / `body[data-play]` 样式与测例。闲聊壳仍在 `/`。指标在 `runs/play_turns.jsonl`。
 
 推送到 GitHub 时，「提交检查」会把这次推送中的每一条提交单独检出并运行测试。

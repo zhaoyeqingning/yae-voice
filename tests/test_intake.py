@@ -5,6 +5,7 @@ from play.intake import (
     MIN_INTAKE_PROBES,
     TemplateIntakeGuide,
     compose_raw_question,
+    next_probe_question,
     process_intake,
     slots_complete,
 )
@@ -78,6 +79,20 @@ def test_ready_words_force_draw():
     turn = process_intake("就这样抽吧", slots, probes_used=0)
     assert turn.ready
     assert "raw_question" in turn.slot_updates
+
+
+def test_confirm_probe_rotates_when_slots_complete():
+    slots = {
+        "domain": "工作",
+        "situation": "犹豫跳槽",
+        "want": "我该不该换工作？",
+    }
+    a = next_probe_question(slots, probes_used=0)
+    b = next_probe_question(slots, probes_used=1)
+    c = next_probe_question(slots, probes_used=2)
+    assert a and b and c
+    assert a != b
+    assert next_probe_question(slots, probes_used=0, last_assistant=a) != a
 
 
 def test_template_intake_guide_async():

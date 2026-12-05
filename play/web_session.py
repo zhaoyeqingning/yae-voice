@@ -8,13 +8,15 @@ from typing import Any
 from play.coaching import LlmCoach, QuestionCoach, TemplateCoach
 from play.engine import Engine, TurnResult
 from play.intake import IntakeGuide, LlmIntakeGuide, TemplateIntakeGuide
-from play.playbooks import DivinationPlaybook
+from play.playbooks import playbook_for
 from play.reading import LlmReader, ReadingProvider, TemplateReader
 from play.types import Stage
 
 
-async def build_play_engine(*, prefer_llm: bool) -> tuple[Engine, str]:
-    """返回 (engine, reader_label)。"""
+async def build_play_engine(
+    *, prefer_llm: bool, play: str = "tarot", seed: int | None = None
+) -> tuple[Engine, str]:
+    """返回 (engine, reader_label)。seed 用于演示复现同一摊牌。"""
     reader: ReadingProvider = TemplateReader()
     coach: QuestionCoach = TemplateCoach()
     intake: IntakeGuide = TemplateIntakeGuide()
@@ -35,9 +37,10 @@ async def build_play_engine(*, prefer_llm: bool) -> tuple[Engine, str]:
                 model=model,
                 enable_thinking=settings.llm_enable_thinking,
             )
+            book = playbook_for(play)
             reader = LlmReader(llm)
             coach = LlmCoach(llm)
-            intake = LlmIntakeGuide(llm)
+            intake = LlmIntakeGuide(llm, system_prompt=book.theme.intake_system)
             label = f"llm:{model}"
         except Exception as exc:
             print(f"玩法 LLM 不可用，问询/改写/解读改用模板: {exc}", flush=True)
@@ -45,9 +48,13 @@ async def build_play_engine(*, prefer_llm: bool) -> tuple[Engine, str]:
             coach = TemplateCoach()
             intake = TemplateIntakeGuide()
             label = "template"
-    return Engine(
-        DivinationPlaybook(), reader=reader, coach=coach, intake=intake
-    ), label
+            book = playbook_for(play)
+    else:
+        book = playbook_for(play)
+    engine = Engine(book, reader=reader, coach=coach, intake=intake)
+    if seed is not None:
+        engine.context["demo_seed"] = int(seed)
+    return engine, label
 
 
 def play_enabled() -> bool:
@@ -118,6 +125,8 @@ def turn_to_json(
     turn: TurnResult, *, generation: int, reader: str = ""
 ) -> dict[str, Any]:
     """仪式页用的一次性 JSON（非 SSE）。"""
+    from play.speech import asr_available
+
     slots = turn.slots
     display_question = (
         (slots.get("raw_question") or "").strip()
@@ -125,13 +134,16 @@ def turn_to_json(
         or (slots.get("want") or "").strip()
         or (slots.get("question") or "").strip()
     )
+    cards = list(turn.context.get("cards") or [])
+    spread = list(turn.context.get("spread") or [])
+    can_draw = turn.stage is Stage.DRAW and not cards and bool(spread)
     return {
         "generation": generation,
         "stage": turn.stage.value,
         "slots": slots,
         "display_question": display_question,
         "intake_probes": int(turn.context.get("intake_probes") or 0),
-        "cards": list(turn.context.get("cards") or []),
+        "cards": cards,
         "proposed_question": turn.context.get("proposed_question") or "",
         "propose_reason": turn.context.get("propose_reason") or "",
         "reading": turn.context.get("reading"),
@@ -143,14 +155,17 @@ def turn_to_json(
             {"kind": m.kind, "stage": m.stage, "name": m.name, "ok": m.ok}
             for m in turn.metrics
         ],
+        "play_id": turn.context.get("play_id") or "",
+        "play_title": turn.context.get("play_title") or "",
+        "pick_count": int(turn.context.get("pick_count") or 0),
+        "item_noun": turn.context.get("item_noun") or "",
+        "wait_copies": list(turn.context.get("wait_copies") or []),
+        "stage_labels": dict(turn.context.get("stage_labels") or {}),
+        "reveal_label": turn.context.get("reveal_label") or "",
+        "spread_size": len(spread) if can_draw else 0,
+        "can_draw": can_draw,
+        "asr_available": asr_available(),
     }
-
-
-async def _advance_through_draw(engine: Engine, turn: TurnResult) -> TurnResult:
-    """提交问题或换问后：若已在抽牌位则自动翻牌进入解读。"""
-    if engine.stage is Stage.DRAW and not (engine.context.get("cards") or []):
-        return await engine.handle_user("抽牌")
-    return turn
 
 
 async def apply_play_action(
@@ -158,6 +173,7 @@ async def apply_play_action(
     *,
     action: str,
     text: str = "",
+    positions: list[int] | None = None,
 ) -> TurnResult:
     """把仪式页按钮映射到编排核。"""
     action = (action or "").strip().lower()
@@ -171,8 +187,13 @@ async def apply_play_action(
     if action == "submit_question":
         if not user:
             return await engine.handle_user("")
-        turn = await engine.handle_user(user)
-        return await _advance_through_draw(engine, turn)
+        return await engine.handle_user(user)
+
+    if action == "pick":
+        chosen = [int(item) for item in (positions or [])]
+        if not chosen:
+            raise ValueError("还没有选中的位置")
+        return await engine.handle_user("pick:" + ",".join(str(item) for item in chosen))
 
     if action == "draw":
         return await engine.handle_user("抽牌")
@@ -192,6 +213,6 @@ async def apply_play_action(
             (engine.slots.get("seed") or "").strip()
         ):
             turn = await engine.handle_user(user)
-        return await _advance_through_draw(engine, turn)
+        return turn
 
     raise ValueError(f"未知动作: {action}")

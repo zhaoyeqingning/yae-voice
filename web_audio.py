@@ -9,7 +9,11 @@ import wave
 def pcm16_from_wav(raw: bytes) -> bytes:
     if not raw:
         raise ValueError("空音频")
-    with wave.open(io.BytesIO(raw), "rb") as handle:
+    try:
+        handle = wave.open(io.BytesIO(raw), "rb")
+    except wave.Error as exc:
+        raise ValueError("需要 16bit 单声道 WAV") from exc
+    with handle:
         if handle.getnchannels() != 1 or handle.getsampwidth() != 2:
             raise ValueError("需要 16bit 单声道 WAV")
         if handle.getframerate() != 16000:

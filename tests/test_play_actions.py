@@ -6,7 +6,7 @@ from play.types import Stage
 from play.web_session import apply_play_action, turn_to_json, turn_to_sse_events
 
 
-async def _intake_to_interpret(engine: Engine) -> None:
+async def _intake_to_draw(engine: Engine):
     await apply_play_action(engine, action="start")
     await apply_play_action(
         engine, action="submit_question", text="我该不该换工作？"
@@ -20,12 +20,23 @@ async def _intake_to_interpret(engine: Engine) -> None:
             action="submit_question",
             text="我想看清留下与离开要面对什么",
         )
+    assert turn.stage is Stage.DRAW
+    assert turn.context.get("spread")
+    assert not turn.context.get("cards")
+    return turn
+
+
+async def _intake_to_interpret(engine: Engine) -> None:
+    await _intake_to_draw(engine)
+    turn = await apply_play_action(
+        engine, action="pick", positions=[0, 1, 2]
+    )
     assert turn.stage is Stage.INTERPRET
-    assert turn.context.get("cards")
+    assert len(turn.context.get("cards") or []) == 3
     assert turn.context.get("reading")
 
 
-def test_submit_question_auto_draws_and_reads():
+def test_submit_question_waits_for_a_pick_before_reading():
     async def scenario() -> None:
         engine = Engine(DivinationPlaybook())
         await _intake_to_interpret(engine)
@@ -58,6 +69,7 @@ def test_submit_question_auto_draws_and_reads():
         payload = turn_to_json(snap, generation=1)
         assert payload["display_question"]
         assert payload["reading"]["one_step"]
+        assert "asr_available" in payload
 
     asyncio.run(scenario())
 

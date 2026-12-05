@@ -47,6 +47,7 @@ class OpenluxLlm:
         system_prompt: str = "",
         user_audio: bytes | None = None,
         audio_sample_rate: int = 16000,
+        audio_text_prompt: str | None = None,
     ) -> AsyncIterator[str]:
         messages: list[dict[str, Any]] = []
         if system_prompt.strip():
@@ -63,7 +64,10 @@ class OpenluxLlm:
                 {
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": AUDIO_TURN_PROMPT},
+                        {
+                            "type": "text",
+                            "text": (audio_text_prompt or AUDIO_TURN_PROMPT).strip(),
+                        },
                         {
                             "type": "input_audio",
                             "input_audio": {

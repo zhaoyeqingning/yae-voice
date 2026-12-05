@@ -81,6 +81,7 @@ class Engine:
         self.context: dict[str, Any] = {}
         self.metrics: list[MetricEvent] = []
         self._started = False
+        self._apply_theme_context()
 
     async def start(self) -> TurnResult:
         if self._started:
@@ -132,8 +133,12 @@ class Engine:
             self.metrics.append(event)
             turn_metrics.append(event)
 
+        tool_failed = False
         for call in decision.tool_calls:
-            result = self.tools.call(call.name, call.arguments)
+            arguments = dict(call.arguments)
+            if call.name == "reveal_spread":
+                arguments["spread"] = list(self.context.get("spread") or [])
+            result = self.tools.call(call.name, arguments)
             tool_results.append(result)
             event = MetricEvent(
                 kind="tool_call",
@@ -141,19 +146,30 @@ class Engine:
                 name=call.name,
                 ok=result.ok,
                 detail={
-                    "arguments": call.arguments,
+                    "arguments": arguments,
                     "output": result.output,
                     "error": result.error,
                 },
             )
             self.metrics.append(event)
             turn_metrics.append(event)
-            if result.ok and call.name == "draw_cards":
+            if not result.ok:
+                tool_failed = True
+                if result.error:
+                    lines.append(result.error)
+                continue
+            if call.name in {"draw_cards", "reveal_spread"}:
                 self.context["cards"] = result.output.get("cards") or []
+            if call.name == "shuffle_spread":
+                self.context["spread"] = result.output.get("spread") or []
 
         self.context.update(decision.context_updates)
 
-        if decision.next_stage is not None and decision.next_stage is not self.stage:
+        if (
+            not tool_failed
+            and decision.next_stage is not None
+            and decision.next_stage is not self.stage
+        ):
             self._emit("stage_complete", self.stage, sink=turn_metrics)
             self.stage = decision.next_stage
             self._emit("stage_enter", self.stage, sink=turn_metrics)
@@ -201,9 +217,10 @@ class Engine:
             history=history,
         )
 
+        spoken = self._speak(turn.assistant_text)
         history = history + [{"role": "user", "text": user}]
-        if turn.assistant_text:
-            history.append({"role": "assistant", "text": turn.assistant_text})
+        if spoken:
+            history.append({"role": "assistant", "text": spoken})
         history = history[-MAX_HISTORY:]
 
         ctx: dict[str, Any] = {"intake_history": history}
@@ -222,7 +239,24 @@ class Engine:
 
         # 未满最少轮次且非用户收口：压住过早 READY，继续追问
         if (ready or new_probes >= MAX_INTAKE_PROBES) and not can_finish:
-            probe = turn.assistant_text or next_probe_question(merged)
+            probe = spoken or self._speak(
+                next_probe_question(merged, probes_used=new_probes)
+            )
+            # 槽齐强制轮：避免主题把确认句又压回同一句 probe_more
+            if slots_complete(merged) and history:
+                last_a = ""
+                for item in reversed(history):
+                    if item.get("role") == "assistant":
+                        last_a = (item.get("text") or "").strip()
+                        break
+                if probe and last_a and probe.strip() == last_a:
+                    probe = self._speak(
+                        next_probe_question(
+                            merged,
+                            probes_used=new_probes + 1,
+                            last_assistant=last_a,
+                        )
+                    )
             if turn.probes_delta == 0:
                 new_probes = probes + 1
                 ctx["intake_probes"] = new_probes
@@ -257,7 +291,7 @@ class Engine:
                 violate=turn.violate,
             )
 
-        texts = [turn.assistant_text] if turn.assistant_text else []
+        texts = [spoken] if spoken else []
         return PlaybookDecision(
             assistant_texts=texts,
             slot_updates=updates,
@@ -272,7 +306,7 @@ class Engine:
         raw = (self.slots.get("raw_question") or self.slots.get("seed") or "").strip()
         try:
             proposal = await self.coach.propose(raw)
-        except ValueError as exc:
+        except Exception as exc:  # noqa: BLE001 — 成问失败不丢抽签阶段
             event = MetricEvent(
                 kind="violate",
                 stage=stage.value,
@@ -281,6 +315,12 @@ class Engine:
                 detail={"error": str(exc)},
             )
             self.metrics.append(event)
+            if raw:
+                # 上游抖一下时用原话顶上，保证仍能进摇签/抽牌
+                self.slots["question"] = raw
+                self.context["proposed_question"] = raw
+                self.context["propose_reason"] = "fallback_raw"
+                return None
             return f"还不能成问：{exc}"
         self.context["proposed_question"] = proposal.proposed
         self.context["propose_reason"] = proposal.reason
@@ -311,23 +351,55 @@ class Engine:
             err = await self._ensure_model_question(stage)
             if err:
                 return [err]
+            self._ensure_spread(stage)
             return list(self.playbook.on_enter(stage, self.slots, self.context))
 
         if stage is Stage.INTERPRET:
+            from play.reading import template_reading
+
             question = self.slots.get("question", "")
             cards = list(self.context.get("cards") or [])
+            theme = getattr(self.playbook, "theme", None)
+            note = theme.reading_note if theme is not None else ""
+            step = theme.one_step if theme is not None else ""
+            unit = theme.item_noun if theme is not None else "张"
+            existing = self.context.get("reading")
+            if isinstance(existing, dict) and existing.get("overview"):
+                return [
+                    str(existing.get("overview") or ""),
+                    *[str(x) for x in (existing.get("per_card") or [])],
+                    str(existing.get("synthesis") or ""),
+                    str(existing.get("one_step") or ""),
+                ]
             try:
-                reading = await self.reader.compose(question, cards)
-            except ValueError as exc:
+                reading = await self.reader.compose(
+                    question,
+                    cards,
+                    dict(self.slots),
+                    note=note,
+                    one_step=step,
+                    unit=unit,
+                )
+            except Exception as exc:  # noqa: BLE001 — 解读失败回落模板，避免抽签后卡死
                 event = MetricEvent(
                     kind="violate",
                     stage=stage.value,
-                    name="reading_missing_context",
+                    name="reading_compose_failed",
                     ok=False,
                     detail={"error": str(exc)},
                 )
                 self.metrics.append(event)
-                return [f"还不能解读：{exc}"]
+                try:
+                    reading = template_reading(
+                        question,
+                        cards,
+                        dict(self.slots),
+                        note=note,
+                        one_step=step,
+                        unit=unit,
+                    )
+                except Exception as inner:  # noqa: BLE001
+                    return [f"还不能解读：{inner}"]
             self.context["reading"] = reading.as_dict()
             event = MetricEvent(
                 kind="tool_call",
@@ -340,6 +412,56 @@ class Engine:
             return [reading.as_text()]
 
         return list(self.playbook.on_enter(stage, self.slots, self.context))
+
+    def _speak(self, text: str) -> str:
+        theme = getattr(self.playbook, "theme", None)
+        if theme is None:
+            return text
+        return theme.speak(text)
+
+    def _apply_theme_context(self) -> None:
+        theme = getattr(self.playbook, "theme", None)
+        if theme is None:
+            return
+        self.context.update(
+            {
+                "play_id": theme.id,
+                "play_title": theme.title,
+                "pick_count": theme.pick_count,
+                "item_noun": theme.item_noun,
+                "wait_copies": list(theme.wait_copies),
+                "stage_labels": dict(theme.stage_labels),
+                "reveal_label": theme.reveal_label,
+            }
+        )
+
+    def _ensure_spread(self, stage: Stage) -> None:
+        if self.context.get("spread"):
+            return
+        theme = getattr(self.playbook, "theme", None)
+        if theme is None:
+            return
+        args: dict[str, Any] = {
+            "deck": [
+                {"name": name, "meaning": meaning} for name, meaning in theme.deck
+            ],
+            "n": theme.spread_size,
+        }
+        seed = self.context.get("demo_seed")
+        if seed is not None:
+            args["seed"] = seed
+        result = self.tools.call("shuffle_spread", args)
+        event = MetricEvent(
+            kind="tool_call",
+            stage=stage.value,
+            name="shuffle_spread",
+            ok=result.ok,
+            detail={"output": result.output, "error": result.error},
+        )
+        self.metrics.append(event)
+        if result.ok:
+            self.context["spread"] = result.output.get("spread") or []
+            self.context["pick_count"] = theme.pick_count
 
     def _emit(
         self,
